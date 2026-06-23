@@ -1,0 +1,98 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# PostgreSQL StatefulSet
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# WHY STATEFULSET INSTEAD OF DEPLOYMENT?
+# ──────────────────────────────────────
+# PostgreSQL is STATEFUL — it stores data on disk. StatefulSets provide:
+# 1. Stable network identity: pod-0 always gets the same DNS name
+# 2. Stable persistent storage: PVC is bound to the pod, survives restarts
+# 3. Ordered startup/shutdown: important for leader election in HA setups
+#
+# TRADE-OFF: Self-managed PostgreSQL vs Managed Service
+# ─────────────────────────────────────────────────────
+# | Approach        | Pros                          | Cons                        |
+# |─────────────────|───────────────────────────────|─────────────────────────────|
+# | Self-managed    | Full control, learning, free  | Backups, HA, upgrades on you|
+# | Managed (RDS)   | Automated backups, HA, easy   | Cost, vendor lock-in        |
+# | Operator (Zalando/CrunchyData) | K8s-native HA | Complex, another dependency |
+#
+# For learning, we self-manage. In production, use a managed service or operator.
+#
+# CKA RELEVANCE: StatefulSets, PVCs, and StorageClasses are exam topics.
+# ─────────────────────────────────────────────────────────────────────────────
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: postgres
+  namespace: loadforge
+  labels:
+    app.kubernetes.io/name: postgres
+    app.kubernetes.io/component: database
+    app.kubernetes.io/part-of: loadforge
+spec:
+  serviceName: postgres  # Must match the headless Service name
+  replicas: 1            # Single instance for dev; HA requires Patroni/operator
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: postgres
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: postgres
+        app.kubernetes.io/component: database
+        app.kubernetes.io/part-of: loadforge
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:16-alpine
+          ports:
+            - name: pg
+              containerPort: 5432
+          env:
+            - name: POSTGRES_USER
+              value: "loadforge"
+            - name: POSTGRES_PASSWORD
+              value: "loadforge"  # Phase 5: Move to K8s Secret
+            - name: POSTGRES_DB
+              value: "loadforge"
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+          volumeMounts:
+            - name: postgres-data
+              mountPath: /var/lib/postgresql/data
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "256Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
+          livenessProbe:
+            exec:
+              command:
+                - pg_isready
+                - -U
+                - loadforge
+            initialDelaySeconds: 30
+            periodSeconds: 10
+          readinessProbe:
+            exec:
+              command:
+                - pg_isready
+                - -U
+                - loadforge
+            initialDelaySeconds: 5
+            periodSeconds: 5
+
+  # ── Volume Claim Template ───────────────────────────────────────────────
+  # Each pod in the StatefulSet gets its own PVC. The PVC persists
+  # even if the pod is deleted — data survives rescheduling.
+  volumeClaimTemplates:
+    - metadata:
+        name: postgres-data
+      spec:
+        accessModes: ["ReadWriteOnce"]  # Only one pod can mount at a time
+        resources:
+          requests:
+            storage: 5Gi

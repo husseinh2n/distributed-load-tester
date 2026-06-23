@@ -1,0 +1,25 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Namespace — logical isolation for all LoadForge resources
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# WHY A DEDICATED NAMESPACE?
+# ──────────────────────────
+# 1. Resource isolation: ResourceQuotas can limit CPU/memory for the whole namespace
+# 2. RBAC scoping: Roles can be scoped to this namespace (least privilege)
+# 3. Network policies: Default-deny per namespace is a common security pattern
+# 4. Clean teardown: `kubectl delete namespace loadforge` removes everything
+# 5. CKA RELEVANCE: Namespaces are a core exam topic
+#
+# In production, you'd typically have:
+#   - loadforge-dev (development)
+#   - loadforge-staging (pre-production)
+#   - loadforge-prod (production)
+# Each with different ResourceQuotas and NetworkPolicies.
+# ─────────────────────────────────────────────────────────────────────────────
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: loadforge
+  labels:
+    app.kubernetes.io/name: loadforge
+    app.kubernetes.io/part-of: loadforge

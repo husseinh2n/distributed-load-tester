@@ -1,0 +1,38 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Orchestrator ConfigMap — non-sensitive configuration
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# WHY CONFIGMAP VS ENVIRONMENT IN DEPLOYMENT?
+# ────────────────────────────────────────────
+# You COULD put env vars directly in the Deployment spec. But ConfigMaps:
+# 1. Can be shared across multiple Deployments
+# 2. Can be updated without redeploying (if the app watches for changes)
+# 3. Separate config from workload definition (separation of concerns)
+# 4. Can be mounted as files (useful for complex config like JSON/YAML)
+#
+# RULE: ConfigMaps are for NON-SENSITIVE data only.
+# Passwords, API keys, tokens → use Secrets (Phase 5).
+#
+# CKA RELEVANCE: You'll be asked to create ConfigMaps and mount them
+# as env vars and volumes. This covers the env var approach.
+# ─────────────────────────────────────────────────────────────────────────────
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: orchestrator-config
+  namespace: loadforge
+  labels:
+    app.kubernetes.io/name: orchestrator
+    app.kubernetes.io/component: api
+    app.kubernetes.io/part-of: loadforge
+data:
+  APP_NAME: "LoadForge"
+  APP_VERSION: "0.1.0"
+  DEBUG: "false"
+  HOST: "0.0.0.0"
+  PORT: "8000"
+  # Database URL uses the K8s Service DNS name for PostgreSQL
+  # Format: <service-name>.<namespace>.svc.cluster.local
+  # Within the same namespace, just <service-name> works
+  DATABASE_URL: "postgresql+asyncpg://loadforge:loadforge@postgres:5432/loadforge"
+  REDIS_URL: "redis://redis:6379/0"

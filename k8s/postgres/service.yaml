@@ -1,0 +1,33 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# PostgreSQL Headless Service
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# WHY HEADLESS (clusterIP: None)?
+# ───────────────────────────────
+# A headless Service doesn't get a virtual IP. Instead, DNS returns the
+# pod IPs directly. This is required for StatefulSets because:
+# 1. Each pod needs a stable DNS name: postgres-0.postgres.loadforge.svc.cluster.local
+# 2. Clients connect directly to specific pods (important for leader/replica routing)
+# 3. StatefulSets REQUIRE a headless Service to function
+#
+# For our single-replica setup, the orchestrator connects via:
+#   postgres.loadforge.svc.cluster.local:5432
+# which resolves directly to the postgres-0 pod IP.
+# ─────────────────────────────────────────────────────────────────────────────
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  namespace: loadforge
+  labels:
+    app.kubernetes.io/name: postgres
+    app.kubernetes.io/component: database
+    app.kubernetes.io/part-of: loadforge
+spec:
+  clusterIP: None  # Headless — required for StatefulSet
+  selector:
+    app.kubernetes.io/name: postgres
+  ports:
+    - name: pg
+      port: 5432
+      targetPort: pg

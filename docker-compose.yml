@@ -1,0 +1,60 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# docker-compose.yml — Local development fallback
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# This is NOT the primary deployment method (K8s is). This exists for:
+# 1. Quick local iteration without a K8s cluster
+# 2. Running the full stack with one command: `docker compose up`
+# 3. Integration testing in CI
+#
+# To use: docker compose up --build
+# ─────────────────────────────────────────────────────────────────────────────
+
+services:
+  # ── PostgreSQL ────────────────────────────────────────────────────────────
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: loadforge
+      POSTGRES_PASSWORD: loadforge
+      POSTGRES_DB: loadforge
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U loadforge"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # ── Redis ─────────────────────────────────────────────────────────────────
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # ── Orchestrator API ──────────────────────────────────────────────────────
+  orchestrator:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.orchestrator
+    ports:
+      - "8000:8000"
+    environment:
+      DATABASE_URL: "postgresql+asyncpg://loadforge:loadforge@postgres:5432/loadforge"
+      REDIS_URL: "redis://redis:6379/0"
+      DEBUG: "true"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+volumes:
+  postgres_data:

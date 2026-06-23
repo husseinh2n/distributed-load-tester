@@ -1,0 +1,40 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Orchestrator Service — stable network endpoint for the API
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# WHY SERVICES?
+# ─────────────
+# Pods are ephemeral — they get new IPs when they restart. A Service provides:
+# 1. Stable DNS name: `orchestrator.loadforge.svc.cluster.local`
+# 2. Load balancing across all matching pods (via selector)
+# 3. Service discovery: other pods just use `orchestrator:8000`
+#
+# SERVICE TYPES (CKA exam topic):
+# ────────────────────────────────
+# - ClusterIP (default): Internal only. Other pods can reach it, external can't.
+# - NodePort: Exposes on a static port on every node. Used for dev/testing.
+# - LoadBalancer: Provisions a cloud load balancer. Used in production.
+# - ExternalName: CNAME alias to an external service.
+#
+# We use ClusterIP because:
+# - The orchestrator is accessed by other internal services (autoscaler, dashboard)
+# - External access will be via Ingress (Phase 6), not NodePort
+# ─────────────────────────────────────────────────────────────────────────────
+apiVersion: v1
+kind: Service
+metadata:
+  name: orchestrator
+  namespace: loadforge
+  labels:
+    app.kubernetes.io/name: orchestrator
+    app.kubernetes.io/component: api
+    app.kubernetes.io/part-of: loadforge
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: orchestrator
+  ports:
+    - name: http
+      port: 8000          # Service port (what other pods connect to)
+      targetPort: http    # Container port (name reference from Deployment)
+      protocol: TCP

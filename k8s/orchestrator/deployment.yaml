@@ -1,0 +1,124 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Orchestrator Deployment
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# KEY CONCEPTS FOR CKA:
+# ─────────────────────
+# - Deployment manages a ReplicaSet which manages Pods
+# - Rolling updates: new pods are created before old ones are terminated
+# - Resource requests/limits: scheduler uses requests to place pods;
+#   limits enforce maximums (OOMKilled if exceeded)
+# - Probes: liveness (restart if dead), readiness (remove from service if unhealthy)
+# - envFrom: inject all keys from a ConfigMap as environment variables
+#
+# TRADE-OFF: Deployment vs StatefulSet
+# ─────────────────────────────────────
+# The orchestrator is STATELESS (state lives in PostgreSQL and Redis),
+# so a Deployment is correct. StatefulSets are for stateful workloads
+# that need stable network identity and persistent storage (like databases).
+# ─────────────────────────────────────────────────────────────────────────────
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: orchestrator
+  namespace: loadforge
+  labels:
+    app.kubernetes.io/name: orchestrator
+    app.kubernetes.io/component: api
+    app.kubernetes.io/part-of: loadforge
+spec:
+  replicas: 2  # Run 2 replicas for high availability
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: orchestrator
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: orchestrator
+        app.kubernetes.io/component: api
+        app.kubernetes.io/part-of: loadforge
+      annotations:
+        # Prometheus will discover and scrape pods with these annotations
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8000"
+        prometheus.io/path: "/metrics"
+    spec:
+      # ── Security Context (Pod-level) ──────────────────────────────────
+      # These apply to ALL containers in the pod.
+      # CKA RELEVANCE: Security contexts are a common exam topic.
+      securityContext:
+        runAsNonRoot: true           # Refuse to start if image tries to run as root
+        runAsUser: 1000              # Match the appuser UID in the Dockerfile
+        runAsGroup: 1000
+        fsGroup: 1000                # Files created by the process get this GID
+
+      containers:
+        - name: orchestrator
+          image: loadforge/orchestrator:latest  # In CI/CD, this would be a specific tag
+          imagePullPolicy: IfNotPresent
+
+          ports:
+            - name: http
+              containerPort: 8000
+              protocol: TCP
+
+          # ── Environment from ConfigMap ──────────────────────────────
+          envFrom:
+            - configMapRef:
+                name: orchestrator-config
+
+          # ── Resource Management ─────────────────────────────────────
+          # REQUESTS: Guaranteed resources. Scheduler uses these to place pods.
+          # LIMITS: Maximum resources. Exceeded → OOMKilled (memory) or throttled (CPU).
+          #
+          # TRADE-OFF: Tight limits vs generous limits
+          # - Too tight: pods get OOMKilled under load → cascading failures
+          # - Too loose: one pod consumes all node resources → noisy neighbor
+          # Start conservative, tune based on actual metrics from Prometheus.
+          resources:
+            requests:
+              cpu: "100m"       # 0.1 CPU cores — enough for light API traffic
+              memory: "128Mi"   # 128MB — Python baseline + libraries
+            limits:
+              cpu: "500m"       # Burst up to 0.5 cores
+              memory: "256Mi"   # Hard cap — OOMKilled if exceeded
+
+          # ── Liveness Probe ──────────────────────────────────────────
+          # "Is the process alive?" If this fails → K8s restarts the pod.
+          # Uses /healthz which does NOT check dependencies.
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10   # Wait for app to start
+            periodSeconds: 15         # Check every 15s
+            timeoutSeconds: 5
+            failureThreshold: 3       # 3 consecutive failures → restart
+
+          # ── Readiness Probe ─────────────────────────────────────────
+          # "Can this pod handle traffic?" If this fails → removed from Service.
+          # Uses /readyz which DOES check dependencies (DB, Redis).
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 5    # Can be ready faster than liveness starts
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 2       # 2 failures → stop sending traffic
+
+          # ── Container Security Context ──────────────────────────────
+          securityContext:
+            allowPrivilegeEscalation: false  # Can't gain more privileges than parent
+            readOnlyRootFilesystem: true     # Can't write to container filesystem
+            capabilities:
+              drop:
+                - ALL                        # Drop ALL Linux capabilities
+
+      # ── Graceful Shutdown ─────────────────────────────────────────────
+      # When K8s wants to terminate a pod:
+      # 1. Pod is removed from Service endpoints (no new traffic)
+      # 2. SIGTERM sent to the process
+      # 3. Wait terminationGracePeriodSeconds for graceful shutdown
+      # 4. If still running → SIGKILL (force kill)
+      terminationGracePeriodSeconds: 30

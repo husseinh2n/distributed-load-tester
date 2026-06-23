@@ -1,0 +1,72 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Dockerfile.orchestrator — Multi-stage build
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# WHY MULTI-STAGE BUILDS?
+# ───────────────────────
+# A naive Dockerfile installs build tools (gcc, python-dev, pip) into the
+# final image. Those tools are ~500MB of attack surface you don't need at
+# runtime. Multi-stage builds:
+#   Stage 1 (builder): Install ALL dependencies, compile C extensions
+#   Stage 2 (runtime): Copy ONLY the installed packages + app code
+#
+# Result:
+#   - Single stage: ~900MB image
+#   - Multi-stage:  ~150MB image
+#   - Smaller image = faster pull = faster pod startup = faster scaling
+#
+# SECURITY BEST PRACTICES APPLIED HERE:
+# ──────────────────────────────────────
+# 1. Non-root user (appuser) — if the process is compromised, attacker
+#    can't install packages or modify system files
+# 2. Minimal base image (python:3.12-slim) — fewer packages = fewer CVEs
+# 3. No shell in final image? We keep it for debugging, but in a hardened
+#    production build you'd use distroless/python3
+# 4. PYTHONDONTWRITEBYTECODE — no .pyc files = no stale bytecode
+# 5. PYTHONUNBUFFERED — logs appear immediately (critical for K8s log collection)
+# ─────────────────────────────────────────────────────────────────────────────
+
+# ── Stage 1: Builder ──────────────────────────────────────────────────────────
+FROM python:3.12-slim AS builder
+
+WORKDIR /build
+
+# Install dependencies first (Docker layer caching optimization)
+# If requirements don't change, this layer is cached → faster builds
+COPY requirements/base.txt requirements/base.txt
+COPY requirements/orchestrator.txt requirements/orchestrator.txt
+RUN pip install --no-cache-dir --prefix=/install -r requirements/orchestrator.txt
+
+# ── Stage 2: Runtime ──────────────────────────────────────────────────────────
+FROM python:3.12-slim AS runtime
+
+# Security: Create non-root user
+RUN groupadd --gid 1000 appuser && \
+    useradd --uid 1000 --gid 1000 --no-create-home appuser
+
+# Copy only the installed packages from builder
+COPY --from=builder /install /usr/local
+
+# Copy application code
+WORKDIR /app
+COPY src/ src/
+
+# Security: Don't run as root
+USER appuser
+
+# Python optimizations for containers
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PYTHONPATH=/app
+
+# Health check — K8s uses probes, but this is useful for Docker Compose
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')" || exit 1
+
+EXPOSE 8000
+
+# Use exec form (not shell form) so signals are forwarded correctly.
+# This is CRITICAL for graceful shutdown in K8s — when a pod is terminated,
+# K8s sends SIGTERM. Shell form wraps the process in /bin/sh, which
+# swallows SIGTERM. Exec form passes it directly to uvicorn.
+CMD ["python", "-m", "uvicorn", "src.orchestrator.main:app", "--host", "0.0.0.0", "--port", "8000"]
