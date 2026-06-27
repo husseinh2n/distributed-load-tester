@@ -39,7 +39,7 @@ services:
       timeout: 5s
       retries: 5
 
-  # ── Orchestrator API ──────────────────────────────────────────────────────
+  # -- Orchestrator API ──────────────────────────────────────────────────────
   orchestrator:
     build:
       context: .
@@ -56,5 +56,25 @@ services:
       redis:
         condition: service_healthy
 
+  # -- Worker Fleet ──────────────────────────────────────────────────────────
+  # `deploy.replicas` scales workers locally (similar to K8s Deployment replicas).
+  # Each replica joins the same consumer group -- no duplicate work.
+  worker:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.worker
+    environment:
+      REDIS_URL: "redis://redis:6379/0"
+    depends_on:
+      redis:
+        condition: service_healthy
+      orchestrator:
+        condition: service_started
+    deploy:
+      replicas: 3
+    # Match K8s terminationGracePeriodSeconds
+    stop_grace_period: 45s
+
 volumes:
   postgres_data:
+

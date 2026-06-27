@@ -1,0 +1,129 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Worker Deployment -- the scalable compute fleet
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# SCALING MECHANICS (CKA topic)
+# ─────────────────────────────
+# This Deployment starts with 3 replicas. Each replica is an independent
+# worker pod that:
+# 1. Joins the Redis Streams consumer group
+# 2. Pulls task batches (no duplication thanks to consumer groups)
+# 3. Fires HTTP requests
+# 4. Reports metrics to Prometheus
+#
+# Scaling approaches:
+# - Manual: kubectl scale deployment worker --replicas=10 -n loadforge
+# - HPA: Automatically scales based on CPU/memory/custom metrics (Phase 4)
+# - Custom autoscaler: Our own controller that uses queue depth (Phase 4)
+#
+# WHY 3 REPLICAS?
+# ───────────────
+# - 1 replica = no redundancy. If it crashes, no work happens until restart.
+# - 3 replicas = tolerates 1 pod failure while maintaining capacity.
+# - This matches the "N+1" availability pattern.
+# - The autoscaler (Phase 4) will adjust this dynamically based on load.
+#
+# WORKER IDENTITY VIA DOWNWARD API
+# ─────────────────────────────────
+# We inject the pod name as HOSTNAME via the Downward API. This gives each
+# worker a unique consumer name (e.g., "worker-7f8b9-xk2q4") that:
+# - Is stable for the lifetime of the pod
+# - Is human-readable in logs and metrics
+# - Matches what you see in `kubectl get pods`
+#
+# CKA RELEVANCE: The Downward API is how pods discover their own metadata
+# (name, namespace, labels, resource limits) without calling the K8s API.
+# ─────────────────────────────────────────────────────────────────────────────
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker
+  namespace: loadforge
+  labels:
+    app.kubernetes.io/name: worker
+    app.kubernetes.io/component: executor
+    app.kubernetes.io/part-of: loadforge
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: worker
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: worker
+        app.kubernetes.io/component: executor
+        app.kubernetes.io/part-of: loadforge
+      annotations:
+        # Prometheus auto-discovery -- scrape the metrics port
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9100"
+        prometheus.io/path: "/metrics"
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+
+      containers:
+        - name: worker
+          image: loadforge/worker:latest
+          imagePullPolicy: IfNotPresent
+
+          ports:
+            - name: metrics
+              containerPort: 9100
+              protocol: TCP
+
+          env:
+            - name: REDIS_URL
+              value: "redis://redis:6379/0"
+            # Downward API: inject pod name as HOSTNAME
+            # This becomes the unique consumer name in Redis
+            - name: HOSTNAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+
+          # Workers are more resource-hungry than the orchestrator.
+          # Each worker runs asyncio with potentially hundreds of concurrent
+          # HTTP connections, each buffering response data.
+          resources:
+            requests:
+              cpu: "200m"       # 0.2 cores baseline
+              memory: "128Mi"   # Python + httpx + buffered responses
+            limits:
+              cpu: "1000m"      # Can burst to 1 full core during load
+              memory: "512Mi"   # Generous -- OOMKill during a load test is bad
+
+          # Liveness: is the worker process alive?
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: metrics
+            initialDelaySeconds: 5
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 3
+
+          # Readiness: is the worker connected to Redis and ready for tasks?
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: metrics
+            initialDelaySeconds: 3
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 2
+
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+
+      # Give workers time to finish their current batch on shutdown.
+      # A batch with 1000 requests at concurrency 50 might take 20+ seconds.
+      terminationGracePeriodSeconds: 45

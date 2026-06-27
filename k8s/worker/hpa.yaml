@@ -1,0 +1,69 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Worker HPA (Horizontal Pod Autoscaler) -- placeholder for Phase 4
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# This file demonstrates HPA with basic CPU-based scaling.
+# In Phase 4, we'll also build a custom autoscaler that uses queue depth
+# (a custom metric) for smarter scaling decisions.
+#
+# HPA MECHANICS (CKA topic):
+# ──────────────────────────
+# The HPA controller runs in the kube-controller-manager. Every 15 seconds:
+# 1. It queries the metrics API for the target metric
+# 2. Calculates: desiredReplicas = ceil(currentMetricValue / targetMetricValue * currentReplicas)
+# 3. Scales the target Deployment up or down
+#
+# SCALING BEHAVIOR:
+# - Scale up: Happens quickly (stabilizationWindowSeconds: 0 by default)
+# - Scale down: Has a 5-minute stabilization window (prevents flapping)
+#
+# WHY THIS IS A STARTING POINT:
+# ──────────────────────────────
+# CPU-based scaling is a blunt instrument for a load tester:
+# - Workers might be at 90% CPU because they're doing useful work
+# - Or they might be at 10% CPU but the queue is full (I/O-bound waiting)
+# - Queue depth is a BETTER signal: "there's work to do" vs "we're busy"
+#
+# Phase 4 builds a custom autoscaler that queries Prometheus for queue_depth.
+# This HPA stays as a comparison / fallback.
+#
+# PREREQUISITES:
+# - metrics-server must be installed in the cluster
+#   (kubectl apply -f https://github.com/kubernetes-sigs/metrics-server/...)
+# ─────────────────────────────────────────────────────────────────────────────
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: worker-hpa
+  namespace: loadforge
+  labels:
+    app.kubernetes.io/name: worker
+    app.kubernetes.io/component: autoscaler
+    app.kubernetes.io/part-of: loadforge
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: worker
+  minReplicas: 2
+  maxReplicas: 20
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70  # Scale up when avg CPU > 70%
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 30   # React quickly to load
+      policies:
+        - type: Pods
+          value: 4                     # Add up to 4 pods at a time
+          periodSeconds: 60
+    scaleDown:
+      stabilizationWindowSeconds: 300  # Wait 5 minutes before scaling down
+      policies:
+        - type: Pods
+          value: 2                     # Remove up to 2 pods at a time
+          periodSeconds: 60

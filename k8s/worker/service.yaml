@@ -1,0 +1,39 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Worker Service -- internal endpoint for Prometheus scraping
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# DO WORKERS NEED A SERVICE?
+# ──────────────────────────
+# Workers don't receive inbound traffic from other application components
+# (they PULL from Redis, not get pushed to). So why a Service?
+#
+# 1. PROMETHEUS SCRAPING: Prometheus discovers targets via Services.
+#    Without a Service, Prometheus would need to discover individual pod IPs
+#    (possible via pod role in SD config, but less common).
+#
+# 2. DNS RESOLUTION: Other components that might need to talk to workers
+#    (e.g., a future admin endpoint to check worker status) need DNS.
+#
+# 3. K8s CONVENTION: Every Deployment that exposes ports should have a Service.
+#    It's the standard way to make pods addressable.
+#
+# We use ClusterIP (internal only). Workers should NEVER be exposed externally.
+# ─────────────────────────────────────────────────────────────────────────────
+apiVersion: v1
+kind: Service
+metadata:
+  name: worker
+  namespace: loadforge
+  labels:
+    app.kubernetes.io/name: worker
+    app.kubernetes.io/component: executor
+    app.kubernetes.io/part-of: loadforge
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: worker
+  ports:
+    - name: metrics
+      port: 9100
+      targetPort: metrics
+      protocol: TCP

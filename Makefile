@@ -29,7 +29,8 @@ install: ## Install all dependencies for local development
 # ── Docker ────────────────────────────────────────────────────────────────────
 build: ## Build all Docker images
 	docker build -f docker/Dockerfile.orchestrator -t $(REGISTRY)/orchestrator:$(VERSION) .
-	@echo "Built $(REGISTRY)/orchestrator:$(VERSION)"
+	docker build -f docker/Dockerfile.worker -t $(REGISTRY)/worker:$(VERSION) .
+	@echo "Built orchestrator and worker images ($(VERSION))"
 
 docker-up: ## Start full stack with Docker Compose
 	docker compose up --build -d
@@ -43,6 +44,7 @@ k8s-apply: ## Deploy to Kubernetes
 	kubectl apply -f k8s/postgres/
 	kubectl apply -f k8s/redis/
 	kubectl apply -f k8s/orchestrator/
+	kubectl apply -f k8s/worker/
 	@echo "Deployed to namespace $(K8S_NS)"
 
 k8s-delete: ## Remove from Kubernetes
@@ -54,6 +56,9 @@ k8s-status: ## Check deployment status
 
 k8s-logs: ## Tail orchestrator logs
 	kubectl -n $(K8S_NS) logs -f deploy/orchestrator
+
+k8s-logs-worker: ## Tail worker logs
+	kubectl -n $(K8S_NS) logs -f deploy/worker --all-containers
 
 # ── Testing ───────────────────────────────────────────────────────────────────
 test: ## Run unit tests
@@ -69,6 +74,11 @@ lint: ## Run linters
 	python -m py_compile src/orchestrator/services/broker.py
 	python -m py_compile src/orchestrator/api/routes.py
 	python -m py_compile src/orchestrator/api/middleware.py
+	python -m py_compile src/worker/main.py
+	python -m py_compile src/worker/config.py
+	python -m py_compile src/worker/consumer.py
+	python -m py_compile src/worker/executor.py
+	python -m py_compile src/worker/metrics.py
 	@echo "All files compile successfully"
 
 # ── Cleanup ───────────────────────────────────────────────────────────────────
