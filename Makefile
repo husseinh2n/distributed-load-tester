@@ -24,7 +24,7 @@ dev: ## Run orchestrator locally (requires PostgreSQL + Redis running)
 install: ## Install all dependencies for local development
 	pip install -r requirements/orchestrator.txt
 	pip install -r requirements/worker.txt
-	pip install pytest httpx
+	pip install pytest pytest-asyncio httpx
 
 # ── Docker ────────────────────────────────────────────────────────────────────
 build: ## Build all Docker images
@@ -45,6 +45,8 @@ k8s-apply: ## Deploy to Kubernetes
 	kubectl apply -f k8s/redis/
 	kubectl apply -f k8s/orchestrator/
 	kubectl apply -f k8s/worker/
+	kubectl apply -f k8s/prometheus/
+	kubectl apply -f k8s/grafana/
 	@echo "Deployed to namespace $(K8S_NS)"
 
 k8s-delete: ## Remove from Kubernetes

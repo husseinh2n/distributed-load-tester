@@ -22,7 +22,7 @@ from __future__ import annotations
 import enum
 import uuid
 from datetime import datetime
-from typing import Optional
+from typing import Any, Optional
 
 from pydantic import BaseModel, Field, HttpUrl, field_validator
 
@@ -133,9 +133,9 @@ class TestConfigCreate(BaseModel):
         description="Per-request timeout in seconds",
     )
 
-    @field_validator("target_url")
+    @field_validator("target_url", mode="before")
     @classmethod
-    def validate_url_scheme(cls, v: HttpUrl) -> HttpUrl:
+    def validate_url_scheme(cls, v: Any) -> Any:
         """Only allow http/https schemes — block file://, ftp://, gopher://, etc.
 
         This is SSRF (Server-Side Request Forgery) prevention at the schema level.

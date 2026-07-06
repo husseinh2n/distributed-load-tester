@@ -300,6 +300,8 @@ class HttpExecutor:
 
         # Semaphore: wait if concurrency slots are full
         async with self._semaphore:
+            if self._shutdown.is_set():
+                return RequestResult(error="shutdown", error_type="cancelled")
             ACTIVE_CONNECTIONS.inc()
             start_time = time.perf_counter()
 

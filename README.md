@@ -115,7 +115,7 @@ docs/                 # Architecture, trade-offs, security docs
 
 - [x] **Phase 1**: Foundation — API, models, Docker, K8s manifests
 - [x] **Phase 2**: Workers & message broker
-- [ ] **Phase 3**: Metrics & observability (Prometheus + Grafana)
+- [x] **Phase 3**: Metrics & observability (Prometheus + Grafana)
 - [ ] **Phase 4**: Autoscaler (custom K8s controller)
 - [ ] **Phase 5**: Security hardening (NetworkPolicies, Secrets, RBAC)
 - [ ] **Phase 6**: Dashboard & results aggregation
