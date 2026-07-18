@@ -24,13 +24,15 @@ dev: ## Run orchestrator locally (requires PostgreSQL + Redis running)
 install: ## Install all dependencies for local development
 	pip install -r requirements/orchestrator.txt
 	pip install -r requirements/worker.txt
+	pip install -r requirements/autoscaler.txt
 	pip install pytest pytest-asyncio httpx
 
 # ── Docker ────────────────────────────────────────────────────────────────────
 build: ## Build all Docker images
 	docker build -f docker/Dockerfile.orchestrator -t $(REGISTRY)/orchestrator:$(VERSION) .
 	docker build -f docker/Dockerfile.worker -t $(REGISTRY)/worker:$(VERSION) .
-	@echo "Built orchestrator and worker images ($(VERSION))"
+	docker build -f docker/Dockerfile.autoscaler -t $(REGISTRY)/autoscaler:$(VERSION) .
+	@echo "Built orchestrator, worker, and autoscaler images ($(VERSION))"
 
 docker-up: ## Start full stack with Docker Compose
 	docker compose up --build -d
@@ -47,6 +49,7 @@ k8s-apply: ## Deploy to Kubernetes
 	kubectl apply -f k8s/worker/
 	kubectl apply -f k8s/prometheus/
 	kubectl apply -f k8s/grafana/
+	kubectl apply -f k8s/autoscaler/
 	@echo "Deployed to namespace $(K8S_NS)"
 
 k8s-delete: ## Remove from Kubernetes
@@ -81,6 +84,8 @@ lint: ## Run linters
 	python -m py_compile src/worker/consumer.py
 	python -m py_compile src/worker/executor.py
 	python -m py_compile src/worker/metrics.py
+	python -m py_compile src/autoscaler/main.py
+	python -m py_compile src/autoscaler/config.py
 	@echo "All files compile successfully"
 
 # ── Cleanup ───────────────────────────────────────────────────────────────────

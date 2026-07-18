@@ -1,0 +1,3 @@
+"""
+Autoscaler module for LoadForge.
+"""

@@ -1,0 +1,13 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: autoscaler
+  namespace: loadforge
+  labels:
+    app.kubernetes.io/name: autoscaler
+    app.kubernetes.io/component: controller
+    app.kubernetes.io/part-of: loadforge
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments", "deployments/scale"]
+    verbs: ["get", "list", "watch", "update", "patch"]

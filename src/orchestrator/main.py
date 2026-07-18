@@ -28,6 +28,7 @@ when we have a stable schema.
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
 
 import redis.asyncio as aioredis
@@ -40,7 +41,7 @@ from prometheus_client import make_asgi_app
 from src.orchestrator.api.middleware import MetricsMiddleware, RequestLoggingMiddleware
 from src.orchestrator.api.routes import router
 from src.orchestrator.config import settings
-from src.orchestrator.metrics import APP_INFO
+from src.orchestrator.metrics import APP_INFO, QUEUE_DEPTH
 from src.orchestrator.models.database import Base, create_db_engine, create_session_factory
 from src.orchestrator.services.broker import TaskBroker
 from src.orchestrator.services.store import TestStore
@@ -118,12 +119,33 @@ async def lifespan(app: FastAPI):
         "app_name": settings.app_name,
     })
 
+    # Background task to update queue depth metric periodically
+    async def update_queue_depth_loop():
+        try:
+            while True:
+                try:
+                    depth = await broker.get_queue_depth()
+                    QUEUE_DEPTH.set(depth)
+                except Exception as e:
+                    logger.error("queue_depth_update_failed", error=str(e))
+                await asyncio.sleep(5)
+        except asyncio.CancelledError:
+            logger.debug("queue_depth_loop_cancelled")
+
+    bg_task = asyncio.create_task(update_queue_depth_loop())
+
     logger.info("orchestrator_ready", port=settings.port)
 
     yield  # ← App serves requests here
 
     # ── Shutdown ──────────────────────────────────────────────────────────
     logger.info("shutting_down_orchestrator")
+
+    bg_task.cancel()
+    try:
+        await bg_task
+    except asyncio.CancelledError:
+        pass
 
     await redis_client.close()
     await engine.dispose()

@@ -1,0 +1,84 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Autoscaler Deployment
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# WHY 1 REPLICA?
+# ──────────────
+# The autoscaler runs a reconciliation loop to evaluate and patch the worker
+# deployment replica count. Running multiple replicas would cause race conditions
+# and duplicate scaling actions. 1 replica is correct and sufficient.
+# ─────────────────────────────────────────────────────────────────────────────
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: autoscaler
+  namespace: loadforge
+  labels:
+    app.kubernetes.io/name: autoscaler
+    app.kubernetes.io/component: controller
+    app.kubernetes.io/part-of: loadforge
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: autoscaler
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: autoscaler
+        app.kubernetes.io/component: controller
+        app.kubernetes.io/part-of: loadforge
+    spec:
+      serviceAccountName: autoscaler
+
+      # ── Security Context (Pod-level) ──────────────────────────────────
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+
+      containers:
+        - name: autoscaler
+          image: loadforge/autoscaler:latest
+          imagePullPolicy: IfNotPresent
+
+          # ── Environment Configuration ──────────────────────────────────
+          env:
+            - name: AUTOSCALER_PROMETHEUS_URL
+              value: "http://prometheus:9090"
+            - name: AUTOSCALER_KUBERNETES_NAMESPACE
+              value: "loadforge"
+            - name: AUTOSCALER_WORKER_DEPLOYMENT_NAME
+              value: "worker"
+            - name: AUTOSCALER_MIN_WORKERS
+              value: "2"
+            - name: AUTOSCALER_MAX_WORKERS
+              value: "20"
+            - name: AUTOSCALER_TASKS_PER_WORKER
+              value: "2.0"
+            - name: AUTOSCALER_SCALE_INTERVAL_SECONDS
+              value: "15"
+            - name: AUTOSCALER_SCALE_DOWN_COOLDOWN_SECONDS
+              value: "60"
+            - name: AUTOSCALER_DEBUG
+              value: "true"
+
+          # ── Resource Management ─────────────────────────────────────
+          resources:
+            requests:
+              cpu: "50m"
+              memory: "64Mi"
+            limits:
+              cpu: "200m"
+              memory: "128Mi"
+
+          # ── Container Security Context ──────────────────────────────
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+
+      terminationGracePeriodSeconds: 30
