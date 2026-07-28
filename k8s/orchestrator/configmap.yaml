@@ -1,5 +1,5 @@
 # ─────────────────────────────────────────────────────────────────────────────
-# Orchestrator ConfigMap — non-sensitive configuration
+# Orchestrator ConfigMap — non-sensitive configuration ONLY
 # ─────────────────────────────────────────────────────────────────────────────
 #
 # WHY CONFIGMAP VS ENVIRONMENT IN DEPLOYMENT?
@@ -11,7 +11,13 @@
 # 4. Can be mounted as files (useful for complex config like JSON/YAML)
 #
 # RULE: ConfigMaps are for NON-SENSITIVE data only.
-# Passwords, API keys, tokens → use Secrets (Phase 5).
+# Passwords, API keys, tokens → use Secrets.
+#
+# PHASE 5 CHANGE:
+# ───────────────
+# DATABASE_URL was moved to k8s/secrets/postgres-secret.yaml because it
+# contains the database password. ConfigMaps are stored in plaintext in etcd
+# and are visible to anyone with namespace read access.
 #
 # CKA RELEVANCE: You'll be asked to create ConfigMaps and mount them
 # as env vars and volumes. This covers the env var approach.
@@ -31,8 +37,8 @@ data:
   DEBUG: "false"
   HOST: "0.0.0.0"
   PORT: "8000"
-  # Database URL uses the K8s Service DNS name for PostgreSQL
-  # Format: <service-name>.<namespace>.svc.cluster.local
-  # Within the same namespace, just <service-name> works
-  DATABASE_URL: "postgresql+asyncpg://loadforge:loadforge@postgres:5432/loadforge"
   REDIS_URL: "redis://redis:6379/0"
+  # ── Phase 5: Security settings ─────────────────────────────────────────
+  AUTH_ENABLED: "true"
+  RATE_LIMIT_ENABLED: "true"
+  RATE_LIMIT_REQUESTS_PER_MINUTE: "60"

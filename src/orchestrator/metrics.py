@@ -74,3 +74,17 @@ TASKS_PUBLISHED_TOTAL = Counter(
     "loadforge_tasks_published_total",
     "Total number of task batches published to the broker",
 )
+
+# ─── Security Metrics (Phase 5) ──────────────────────────────────────────────
+
+AUTH_FAILURES_TOTAL = Counter(
+    "loadforge_auth_failures_total",
+    "Total number of authentication failures",
+    labelnames=["reason"],  # "missing_key", "invalid_key"
+)
+
+RATE_LIMIT_HITS_TOTAL = Counter(
+    "loadforge_rate_limit_hits_total",
+    "Total number of requests rejected by rate limiting",
+    labelnames=["client_ip"],
+)

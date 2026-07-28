@@ -1,0 +1,62 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# PostgreSQL NetworkPolicy
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# ALLOWED TRAFFIC:
+# ────────────────
+# Ingress:
+#   - From orchestrator on port 5432 ONLY
+#
+# Egress:
+#   - DNS only (PostgreSQL itself doesn't initiate connections)
+#
+# WHY SO RESTRICTIVE?
+# ───────────────────
+# The database is the crown jewel — it contains all test configurations and
+# results. In a compromised-worker scenario, we want the attacker to NOT be
+# able to:
+# 1. Connect to PostgreSQL directly (extract data)
+# 2. Modify test results (cover tracks)
+# 3. Use PostgreSQL as a pivot point for lateral movement
+#
+# Only the orchestrator needs database access. Workers communicate via Redis.
+# ─────────────────────────────────────────────────────────────────────────────
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: postgres-netpol
+  namespace: loadforge
+  labels:
+    app.kubernetes.io/name: postgres
+    app.kubernetes.io/component: security
+    app.kubernetes.io/part-of: loadforge
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: postgres
+  policyTypes:
+    - Ingress
+    - Egress
+
+  ingress:
+    # Only the orchestrator can connect to PostgreSQL
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: orchestrator
+      ports:
+        - protocol: TCP
+          port: 5432
+
+  egress:
+    # DNS only — PostgreSQL doesn't need to reach anything else
+    - to:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53

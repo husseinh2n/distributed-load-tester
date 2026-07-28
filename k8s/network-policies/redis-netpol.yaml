@@ -1,0 +1,70 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Redis NetworkPolicy
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# ALLOWED TRAFFIC:
+# ────────────────
+# Ingress:
+#   - From orchestrator on port 6379 (publish tasks, check queue depth)
+#   - From workers on port 6379 (consume tasks, publish results)
+#
+# Egress:
+#   - DNS only
+#
+# SECURITY NOTE:
+# ──────────────
+# Redis has no authentication enabled (default). In production:
+# 1. Enable `requirepass` via redis.conf
+# 2. Use Redis ACLs (Redis 6+) for fine-grained access control
+# 3. Consider Redis TLS for encrypted transport
+#
+# For now, NetworkPolicies provide the access control at the network layer.
+# ─────────────────────────────────────────────────────────────────────────────
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: redis-netpol
+  namespace: loadforge
+  labels:
+    app.kubernetes.io/name: redis
+    app.kubernetes.io/component: security
+    app.kubernetes.io/part-of: loadforge
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: redis
+  policyTypes:
+    - Ingress
+    - Egress
+
+  ingress:
+    # Orchestrator → Redis (publish tasks, check queue depth)
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: orchestrator
+      ports:
+        - protocol: TCP
+          port: 6379
+
+    # Workers → Redis (consume tasks, publish results)
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: worker
+      ports:
+        - protocol: TCP
+          port: 6379
+
+  egress:
+    # DNS only
+    - to:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53

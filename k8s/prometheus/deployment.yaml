@@ -18,6 +18,14 @@ spec:
         app.kubernetes.io/name: prometheus
     spec:
       serviceAccountName: prometheus
+      # ── Security Context (Phase 5) ──────────────────────────────────
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534           # 'nobody' user (Prometheus default)
+        runAsGroup: 65534
+        fsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: prometheus
           image: prom/prometheus:v2.51.0
@@ -28,6 +36,12 @@ spec:
           ports:
             - name: web
               containerPort: 9090
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: false  # Prometheus needs to write TSDB data
+            capabilities:
+              drop:
+                - ALL
           volumeMounts:
             - name: config-volume
               mountPath: /etc/prometheus

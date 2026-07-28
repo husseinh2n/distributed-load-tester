@@ -1,0 +1,74 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Orchestrator NetworkPolicy
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# ALLOWED TRAFFIC:
+# ────────────────
+# Ingress:
+#   - From any source on port 8000 (API traffic — will be refined with Ingress)
+#   - From Prometheus on port 8000 (metrics scraping)
+#
+# Egress:
+#   - To PostgreSQL on port 5432 (database queries)
+#   - To Redis on port 6379 (task publishing, queue depth checks)
+#   - To kube-dns on port 53 (DNS resolution — required for service discovery)
+#
+# DENIED (by default-deny):
+#   - Egress to the internet (orchestrator doesn't need it)
+#   - Egress to worker pods (orchestrator communicates via Redis, not directly)
+#   - Ingress from worker pods
+# ─────────────────────────────────────────────────────────────────────────────
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: orchestrator-netpol
+  namespace: loadforge
+  labels:
+    app.kubernetes.io/name: orchestrator
+    app.kubernetes.io/component: security
+    app.kubernetes.io/part-of: loadforge
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: orchestrator
+  policyTypes:
+    - Ingress
+    - Egress
+
+  ingress:
+    # Allow API traffic from anywhere (within cluster or via Ingress/NodePort)
+    # In production, you'd restrict this to the Ingress controller's pods only.
+    - ports:
+        - protocol: TCP
+          port: 8000
+
+  egress:
+    # 1. DNS resolution (kube-dns) — CRITICAL: without this, no service discovery
+    - to:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+
+    # 2. PostgreSQL — database queries
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: postgres
+      ports:
+        - protocol: TCP
+          port: 5432
+
+    # 3. Redis — publish tasks, check queue depth
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: redis
+      ports:
+        - protocol: TCP
+          port: 6379

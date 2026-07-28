@@ -1,0 +1,65 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Autoscaler NetworkPolicy
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# ALLOWED TRAFFIC:
+# ────────────────
+# Ingress: None (the autoscaler is not exposed to any service)
+#
+# Egress:
+#   - To Prometheus on port 9090 (query queue depth metrics)
+#   - To Kubernetes API server (PATCH worker deployment replica count)
+#   - To kube-dns on port 53 (DNS resolution)
+# ─────────────────────────────────────────────────────────────────────────────
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: autoscaler-netpol
+  namespace: loadforge
+  labels:
+    app.kubernetes.io/name: autoscaler
+    app.kubernetes.io/component: security
+    app.kubernetes.io/part-of: loadforge
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: autoscaler
+  policyTypes:
+    - Ingress
+    - Egress
+
+  # No ingress rules — autoscaler doesn't receive any inbound traffic
+  ingress: []
+
+  egress:
+    # 1. DNS resolution
+    - to:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+
+    # 2. Prometheus — query metrics
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+      ports:
+        - protocol: TCP
+          port: 9090
+
+    # 3. Kubernetes API server — patch worker deployment
+    # The API server is typically at 10.96.0.1 or similar (cluster IP).
+    # We allow egress to the default namespace where the kubernetes service lives.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: default
+      ports:
+        - protocol: TCP
+          port: 443

@@ -19,7 +19,13 @@
 #
 # For learning, we self-manage. In production, use a managed service or operator.
 #
-# CKA RELEVANCE: StatefulSets, PVCs, and StorageClasses are exam topics.
+# PHASE 5 CHANGE:
+# ───────────────
+# POSTGRES_PASSWORD is now sourced from a K8s Secret instead of being
+# hardcoded in the pod spec. This prevents credential exposure via
+# `kubectl get statefulset -o yaml`.
+#
+# CKA RELEVANCE: StatefulSets, PVCs, StorageClasses, and Secrets are exam topics.
 # ─────────────────────────────────────────────────────────────────────────────
 apiVersion: apps/v1
 kind: StatefulSet
@@ -50,12 +56,22 @@ spec:
             - name: pg
               containerPort: 5432
           env:
+            # ── Credentials from Secret (Phase 5) ──────────────────────
             - name: POSTGRES_USER
-              value: "loadforge"
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-credentials
+                  key: POSTGRES_USER
             - name: POSTGRES_PASSWORD
-              value: "loadforge"  # Phase 5: Move to K8s Secret
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-credentials
+                  key: POSTGRES_PASSWORD
             - name: POSTGRES_DB
-              value: "loadforge"
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-credentials
+                  key: POSTGRES_DB
             - name: PGDATA
               value: /var/lib/postgresql/data/pgdata
           volumeMounts:

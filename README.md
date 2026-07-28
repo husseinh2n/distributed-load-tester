@@ -96,9 +96,13 @@ curl http://localhost:8000/readyz     # Readiness
 ```
 src/
 ├── orchestrator/     # FastAPI API server
+│   └── api/          # Routes, auth, rate limiting
 ├── worker/           # Load test worker (Phase 2)
 └── autoscaler/       # Custom K8s autoscaler (Phase 4)
 k8s/                  # Kubernetes manifests
+├── secrets/          # K8s Secrets (credentials, API keys)
+├── network-policies/ # NetworkPolicies (default-deny + allowlists)
+└── ...               # Per-component deployments, services, RBAC
 docker/               # Dockerfiles
 docs/                 # Architecture, trade-offs, security docs
 ```
@@ -117,7 +121,7 @@ docs/                 # Architecture, trade-offs, security docs
 - [x] **Phase 2**: Workers & message broker
 - [x] **Phase 3**: Metrics & observability (Prometheus + Grafana)
 - [x] **Phase 4**: Autoscaler (custom K8s controller)
-- [ ] **Phase 5**: Security hardening (NetworkPolicies, Secrets, RBAC)
+- [x] **Phase 5**: Security hardening (NetworkPolicies, Secrets, RBAC, Auth, Rate Limiting)
 - [ ] **Phase 6**: Dashboard & results aggregation
 - [ ] **Phase 7**: CI/CD & production readiness
 

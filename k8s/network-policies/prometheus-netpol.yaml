@@ -1,0 +1,111 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Prometheus NetworkPolicy
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# ALLOWED TRAFFIC:
+# ────────────────
+# Ingress:
+#   - From Grafana on port 9090 (PromQL queries for dashboards)
+#   - From Autoscaler on port 9090 (query queue depth metrics)
+#
+# Egress:
+#   - To all pods in namespace (Prometheus scrapes /metrics endpoints)
+#   - To kube-dns on port 53 (service discovery)
+#   - To Kubernetes API server (for K8s service discovery)
+#
+# WHY PROMETHEUS NEEDS BROAD EGRESS:
+# ───────────────────────────────────
+# Prometheus uses a pull model — it actively connects to every target pod
+# to scrape metrics. This means it needs egress to:
+# - Orchestrator on port 8000 (/metrics)
+# - Workers on port 9100 (/metrics)
+# - Kubernetes API (for pod/service discovery via kubernetes_sd_configs)
+# ─────────────────────────────────────────────────────────────────────────────
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: prometheus-netpol
+  namespace: loadforge
+  labels:
+    app.kubernetes.io/name: prometheus
+    app.kubernetes.io/component: security
+    app.kubernetes.io/part-of: loadforge
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: prometheus
+  policyTypes:
+    - Ingress
+    - Egress
+
+  ingress:
+    # Grafana → Prometheus (PromQL queries)
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: grafana
+      ports:
+        - protocol: TCP
+          port: 9090
+
+    # Autoscaler → Prometheus (query queue depth)
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: autoscaler
+      ports:
+        - protocol: TCP
+          port: 9090
+
+  egress:
+    # 1. DNS resolution
+    - to:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+
+    # 2. Scrape orchestrator metrics
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: orchestrator
+      ports:
+        - protocol: TCP
+          port: 8000
+
+    # 3. Scrape worker metrics
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: worker
+      ports:
+        - protocol: TCP
+          port: 9100
+
+    # 4. Kubernetes API server (for service discovery)
+    #    The API server runs outside the loadforge namespace, so we allow
+    #    egress to the default Kubernetes service IP range.
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+      ports:
+        - protocol: TCP
+          port: 443
+    # Also allow the in-cluster kubernetes API service
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: default
+      ports:
+        - protocol: TCP
+          port: 443

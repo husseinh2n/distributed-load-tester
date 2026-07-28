@@ -31,9 +31,26 @@
 # - Is human-readable in logs and metrics
 # - Matches what you see in `kubectl get pods`
 #
+# PHASE 5 CHANGES:
+# ────────────────
+# 1. Dedicated ServiceAccount with automountServiceAccountToken: false
+#    (workers don't need K8s API access)
+# 2. seccompProfile: RuntimeDefault
+#
 # CKA RELEVANCE: The Downward API is how pods discover their own metadata
 # (name, namespace, labels, resource limits) without calling the K8s API.
 # ─────────────────────────────────────────────────────────────────────────────
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: worker
+  namespace: loadforge
+  labels:
+    app.kubernetes.io/name: worker
+    app.kubernetes.io/component: executor
+    app.kubernetes.io/part-of: loadforge
+automountServiceAccountToken: false
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -60,11 +77,15 @@ spec:
         prometheus.io/port: "9100"
         prometheus.io/path: "/metrics"
     spec:
+      serviceAccountName: worker
+
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000
         runAsGroup: 1000
         fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
 
       containers:
         - name: worker

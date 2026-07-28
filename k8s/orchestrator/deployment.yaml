@@ -16,7 +16,37 @@
 # The orchestrator is STATELESS (state lives in PostgreSQL and Redis),
 # so a Deployment is correct. StatefulSets are for stateful workloads
 # that need stable network identity and persistent storage (like databases).
+#
+# PHASE 5 CHANGES:
+# ────────────────
+# 1. Dedicated ServiceAccount (no default SA with broad permissions)
+# 2. automountServiceAccountToken: false (orchestrator doesn't need K8s API)
+# 3. DATABASE_URL from Secret (not ConfigMap)
+# 4. API_KEYS from Secret (authentication keys)
+# 5. seccompProfile: RuntimeDefault (syscall filtering)
 # ─────────────────────────────────────────────────────────────────────────────
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: orchestrator
+  namespace: loadforge
+  labels:
+    app.kubernetes.io/name: orchestrator
+    app.kubernetes.io/component: api
+    app.kubernetes.io/part-of: loadforge
+# ─────────────────────────────────────────────────────────────────────────────
+# WHY automountServiceAccountToken: false?
+# ────────────────────────────────────────
+# By default, K8s mounts a ServiceAccount token into every pod at
+# /var/run/secrets/kubernetes.io/serviceaccount/token. This token can
+# be used to call the K8s API. If a pod is compromised, the attacker
+# gets free access to whatever the SA is authorized to do.
+#
+# The orchestrator doesn't need K8s API access, so we disable the mount.
+# This reduces the blast radius of a container escape.
+# ─────────────────────────────────────────────────────────────────────────────
+automountServiceAccountToken: false
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -43,6 +73,8 @@ spec:
         prometheus.io/port: "8000"
         prometheus.io/path: "/metrics"
     spec:
+      serviceAccountName: orchestrator
+
       # ── Security Context (Pod-level) ──────────────────────────────────
       # These apply to ALL containers in the pod.
       # CKA RELEVANCE: Security contexts are a common exam topic.
@@ -51,6 +83,8 @@ spec:
         runAsUser: 1000              # Match the appuser UID in the Dockerfile
         runAsGroup: 1000
         fsGroup: 1000                # Files created by the process get this GID
+        seccompProfile:
+          type: RuntimeDefault       # Apply the container runtime's default seccomp profile
 
       containers:
         - name: orchestrator
@@ -62,10 +96,23 @@ spec:
               containerPort: 8000
               protocol: TCP
 
-          # ── Environment from ConfigMap ──────────────────────────────
+          # ── Environment from ConfigMap (non-sensitive) ───────────────
           envFrom:
             - configMapRef:
                 name: orchestrator-config
+
+          # ── Sensitive environment variables from Secrets ──────────────
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-credentials
+                  key: DATABASE_URL
+            - name: API_KEYS
+              valueFrom:
+                secretKeyRef:
+                  name: api-keys
+                  key: API_KEYS
 
           # ── Resource Management ─────────────────────────────────────
           # REQUESTS: Guaranteed resources. Scheduler uses these to place pods.

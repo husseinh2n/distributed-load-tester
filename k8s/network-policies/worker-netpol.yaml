@@ -1,0 +1,89 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Worker NetworkPolicy
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# ALLOWED TRAFFIC:
+# ────────────────
+# Ingress:
+#   - From Prometheus on port 9100 (metrics scraping)
+#
+# Egress:
+#   - To Redis on port 6379 (consume tasks, publish results)
+#   - To kube-dns on port 53 (DNS resolution)
+#   - To external targets on ports 80/443 (the actual load test HTTP requests)
+#
+# WHY WORKERS NEED INTERNET EGRESS:
+# ──────────────────────────────────
+# Workers fire HTTP requests at target URLs, which are typically external.
+# We allow egress to any IP on ports 80 and 443. This is the minimum needed
+# for HTTP/HTTPS load testing.
+#
+# NOTE: This doesn't restrict which external hosts workers can reach.
+# URL allowlisting happens at the application layer (API validation).
+# ─────────────────────────────────────────────────────────────────────────────
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: worker-netpol
+  namespace: loadforge
+  labels:
+    app.kubernetes.io/name: worker
+    app.kubernetes.io/component: security
+    app.kubernetes.io/part-of: loadforge
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: worker
+  policyTypes:
+    - Ingress
+    - Egress
+
+  ingress:
+    # Only Prometheus can reach workers (for metrics scraping)
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+      ports:
+        - protocol: TCP
+          port: 9100
+
+  egress:
+    # 1. DNS resolution
+    - to:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+
+    # 2. Redis — consume tasks, publish results
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: redis
+      ports:
+        - protocol: TCP
+          port: 6379
+
+    # 3. External HTTP/HTTPS — load test target URLs
+    # We allow all IPs on 80/443 because targets are user-defined.
+    # SSRF protection is at the application layer (URL validation in schemas.py).
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            # Block private/internal ranges to prevent SSRF at the network level
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              - 169.254.0.0/16     # Link-local (cloud metadata endpoint!)
+      ports:
+        - protocol: TCP
+          port: 80
+        - protocol: TCP
+          port: 443

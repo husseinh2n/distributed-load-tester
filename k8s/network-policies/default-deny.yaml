@@ -1,0 +1,49 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Default Deny — Block ALL traffic by default
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# WHY DEFAULT-DENY?
+# ─────────────────
+# Kubernetes networking is flat by default — every pod can talk to every other
+# pod across all namespaces. This is terrible for security:
+# - A compromised worker could connect to PostgreSQL directly
+# - A compromised Grafana pod could scan internal services
+# - Any pod could exfiltrate data to the internet
+#
+# Default-deny implements the principle of LEAST PRIVILEGE for networking:
+# "Deny everything, then explicitly allow only what's needed."
+#
+# HOW IT WORKS:
+# ─────────────
+# This policy selects ALL pods (podSelector: {}) and specifies both
+# Ingress and Egress in policyTypes, but provides NO rules — meaning
+# all traffic is denied. Component-specific policies then allow the
+# exact traffic flows needed.
+#
+# IMPORTANT: NetworkPolicies require a CNI plugin that supports them!
+# ─────────────────────────────────────────────────────────────────────
+# - Calico: ✅ Full support
+# - Cilium: ✅ Full support
+# - Weave Net: ✅ Full support
+# - Flannel: ❌ Does NOT support NetworkPolicies (needs Calico alongside)
+# - Default minikube: ❌ (use `minikube start --cni=calico`)
+#
+# CKA RELEVANCE: NetworkPolicies are a major exam topic. You'll be asked to
+# create default-deny policies and then allow specific traffic patterns.
+# ─────────────────────────────────────────────────────────────────────────────
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-all
+  namespace: loadforge
+  labels:
+    app.kubernetes.io/part-of: loadforge
+    app.kubernetes.io/component: security
+spec:
+  # Empty selector = matches ALL pods in the namespace
+  podSelector: {}
+  policyTypes:
+    - Ingress
+    - Egress
+  # No ingress/egress rules = deny everything.
+  # Each component will have its own NetworkPolicy that allows specific flows.

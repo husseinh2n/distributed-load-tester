@@ -55,6 +55,17 @@ class Settings(BaseSettings):
     # ── Metrics ───────────────────────────────────────────────────────────
     metrics_port: int = 9090
 
+    # ── Authentication (Phase 5) ──────────────────────────────────────────
+    # API key authentication. Disabled by default for local dev.
+    # In K8s, set AUTH_ENABLED=true and provide API_KEYS via Secret.
+    auth_enabled: bool = False
+    api_keys: str = ""  # Comma-separated list of valid API keys
+
+    # ── Rate Limiting (Phase 5) ───────────────────────────────────────────
+    # Redis-backed rate limiting on /api/* endpoints.
+    rate_limit_enabled: bool = False
+    rate_limit_requests_per_minute: int = 60
+
     model_config = {
         "env_prefix": "",           # No prefix — DATABASE_URL, not APP_DATABASE_URL
         "env_file": ".env",         # Load from .env file for local dev

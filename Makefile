@@ -43,6 +43,8 @@ docker-down: ## Stop Docker Compose stack
 # ── Kubernetes ────────────────────────────────────────────────────────────────
 k8s-apply: ## Deploy to Kubernetes
 	kubectl apply -f k8s/namespace.yaml
+	kubectl apply -f k8s/secrets/
+	kubectl apply -f k8s/network-policies/
 	kubectl apply -f k8s/postgres/
 	kubectl apply -f k8s/redis/
 	kubectl apply -f k8s/orchestrator/
@@ -86,6 +88,8 @@ lint: ## Run linters
 	python -m py_compile src/worker/metrics.py
 	python -m py_compile src/autoscaler/main.py
 	python -m py_compile src/autoscaler/config.py
+	python -m py_compile src/orchestrator/api/auth.py
+	python -m py_compile src/orchestrator/api/rate_limiter.py
 	@echo "All files compile successfully"
 
 # ── Cleanup ───────────────────────────────────────────────────────────────────

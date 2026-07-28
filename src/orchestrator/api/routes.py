@@ -30,6 +30,7 @@ from typing import Optional
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
+from src.orchestrator.api.auth import get_key_identifier, require_api_key
 from src.orchestrator.config import settings
 from src.orchestrator.metrics import TESTS_CREATED_TOTAL, TESTS_ACTIVE, TASKS_PUBLISHED_TOTAL
 from src.orchestrator.models.schemas import (
@@ -147,9 +148,11 @@ async def readiness_check(request: Request):
     summary="Create a new load test",
 )
 async def create_test(
+    request: Request,
     config: TestConfigCreate,
     store: TestStore = Depends(get_store),
     broker: TaskBroker = Depends(get_broker),
+    api_key: str = Depends(require_api_key),
 ):
     """Create a new load test and publish tasks to the worker queue.
 
@@ -170,6 +173,16 @@ async def create_test(
     # 1. Store the test config
     db_test = await store.create_test(config)
     TESTS_CREATED_TOTAL.inc()
+
+    # Audit log — who created this test, from where
+    logger.info(
+        "audit_test_created",
+        test_id=str(db_test.id),
+        test_name=config.name,
+        target_url=str(config.target_url),
+        client_ip=request.client.host if request.client else "unknown",
+        api_key_id=get_key_identifier(api_key),
+    )
 
     # 2. Publish task batches to the broker
     try:
@@ -212,6 +225,7 @@ async def list_tests(
     limit: int = Query(default=50, ge=1, le=200, description="Max results to return"),
     offset: int = Query(default=0, ge=0, description="Pagination offset"),
     store: TestStore = Depends(get_store),
+    api_key: str = Depends(require_api_key),
 ):
     """List all load tests with optional filtering and pagination."""
     tests = await store.list_tests(status=status, limit=limit, offset=offset)
@@ -227,6 +241,7 @@ async def list_tests(
 async def get_test(
     test_id: uuid.UUID,
     store: TestStore = Depends(get_store),
+    api_key: str = Depends(require_api_key),
 ):
     """Fetch a specific test by ID."""
     test = await store.get_test(test_id)
@@ -242,8 +257,10 @@ async def get_test(
     summary="Cancel a running load test",
 )
 async def cancel_test(
+    request: Request,
     test_id: uuid.UUID,
     store: TestStore = Depends(get_store),
+    api_key: str = Depends(require_api_key),
 ):
     """Cancel a running or pending test.
 
@@ -265,6 +282,14 @@ async def cancel_test(
     if test.status == TestStatus.RUNNING.value:
         TESTS_ACTIVE.dec()
 
+    # Audit log — who cancelled this test
+    logger.info(
+        "audit_test_cancelled",
+        test_id=str(test_id),
+        client_ip=request.client.host if request.client else "unknown",
+        api_key_id=get_key_identifier(api_key),
+    )
+
     return TestConfigResponse.model_validate(updated)
 
 
@@ -277,6 +302,7 @@ async def cancel_test(
 async def get_test_results(
     test_id: uuid.UUID,
     store: TestStore = Depends(get_store),
+    api_key: str = Depends(require_api_key),
 ):
     """Fetch aggregated results for a completed test."""
     result = await store.get_result(test_id)

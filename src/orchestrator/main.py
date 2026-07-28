@@ -39,6 +39,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from prometheus_client import make_asgi_app
 
 from src.orchestrator.api.middleware import MetricsMiddleware, RequestLoggingMiddleware
+from src.orchestrator.api.rate_limiter import RateLimitMiddleware
 from src.orchestrator.api.routes import router
 from src.orchestrator.config import settings
 from src.orchestrator.metrics import APP_INFO, QUEUE_DEPTH
@@ -191,7 +192,9 @@ def create_app() -> FastAPI:
     )
 
     # ── Custom Middleware (order matters — last added = outermost) ─────
+    # Execution order: Logging → RateLimit → Metrics → Handler
     app.add_middleware(MetricsMiddleware)
+    app.add_middleware(RateLimitMiddleware)
     app.add_middleware(RequestLoggingMiddleware)
 
     # ── Routes ────────────────────────────────────────────────────────────
