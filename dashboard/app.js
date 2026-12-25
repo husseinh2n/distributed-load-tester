@@ -1,97 +1,98 @@
-/* ─────────────────────────────────────────────────────────────────────────
- * LoadForge Dashboard — Zero-Build Single Page App
- * Dual mode:
- *   • Live Mode: connects to FastAPI Orchestrator (/api/v1/*, /readyz)
- *   • Demo Mode: simulates Redis Streams queue, worker fleet & K8s autoscaler
- *                client-side (auto-enabled on GitHub Pages or when offline)
- * ───────────────────────────────────────────────────────────────────────── */
-
+/* LoadForge Dashboard */
 (() => {
   "use strict";
 
-  const PRESETS = {
+  const SCENARIOS = {
     fast: {
-      name: "Fast API Burst",
-      target_url: "https://httpbin.org/get",
-      method: "GET",
-      total_requests: 5000,
-      concurrency: 120,
-      timeout_seconds: 10,
-      profile: { baseRps: 920, p50: 19, p95: 44, p99: 86, errorRate: 0.008, errorTypes: ["timeout"] },
-    },
-    stress: {
-      name: "High-Concurrency Stress",
-      target_url: "https://api.example.com/checkout",
-      method: "POST",
-      total_requests: 20000,
-      concurrency: 400,
-      timeout_seconds: 15,
-      profile: { baseRps: 1450, p50: 68, p95: 195, p99: 420, errorRate: 0.032, errorTypes: ["timeout", "connection_error"] },
-    },
-    flaky: {
-      name: "Flaky Endpoint Chaos",
-      target_url: "http://demo-target:8080/flaky?error_rate=0.15",
-      method: "GET",
-      total_requests: 3000,
-      concurrency: 80,
-      timeout_seconds: 5,
-      profile: { baseRps: 540, p50: 42, p95: 165, p99: 390, errorRate: 0.145, errorTypes: ["http_5xx", "timeout", "connection_error"] },
-    },
-    local: {
-      name: "Local Demo Target (/fast)",
+      name: "Fast server",
       target_url: "http://demo-target:8080/fast",
       method: "GET",
-      total_requests: 4000,
-      concurrency: 100,
+      total_requests: 2500,
+      concurrency: 40,
       timeout_seconds: 10,
-      profile: { baseRps: 1280, p50: 11, p95: 27, p99: 52, errorRate: 0.002, errorTypes: ["timeout"] },
+      profile: {
+        baseRps: 980,
+        waitMs: 18,
+        p50: 14,
+        p95: 32,
+        p99: 54,
+        errorRate: 0.002,
+        errorTypes: ["timeout"],
+      },
+    },
+    spike: {
+      name: "Big traffic spike",
+      target_url: "https://api.example.com/checkout",
+      method: "POST",
+      total_requests: 15000,
+      concurrency: 300,
+      timeout_seconds: 15,
+      profile: {
+        baseRps: 1480,
+        waitMs: 64,
+        p50: 48,
+        p95: 138,
+        p99: 265,
+        errorRate: 0.015,
+        errorTypes: ["timeout", "connection_error"],
+      },
+    },
+    flaky: {
+      name: "Slow and flaky server",
+      target_url: "http://demo-target:8080/flaky?error_rate=0.15",
+      method: "GET",
+      total_requests: 4000,
+      concurrency: 80,
+      timeout_seconds: 10,
+      profile: {
+        baseRps: 520,
+        waitMs: 92,
+        p50: 54,
+        p95: 184,
+        p99: 390,
+        errorRate: 0.145,
+        errorTypes: ["http_5xx", "timeout", "connection_error"],
+      },
     },
   };
 
-  const MAX_PODS = 10;
-  const MIN_PODS = 2;
+  const MIN_WORKERS = 2;
+  const MAX_WORKERS = 10;
   const TASKS_PER_WORKER = 2;
-  const COOLDOWN_TICKS = 6; // 6 * 500ms = 3s simulated cooldown (real K8s default is 60s)
+  const COOLDOWN_TICKS = 5;
+  const PAGE_SIZE = 5;
+
+  const params = new URLSearchParams(window.location.search);
 
   const state = {
-    mode: "demo", // "demo" | "live"
+    mode: params.get("mode") === "live" ? "live" : "demo",
+    scenario: "fast",
+    customOpen: false,
+    chartTab: params.get("chart") === "workers" ? "workers" : "speed",
+    filter: ["all", "running", "failed"].includes(params.get("filter"))
+      ? params.get("filter")
+      : "all",
+    selectedTestId: params.get("test") || null,
+    showAll: false,
+    loading: false,
     apiBase: sessionStorage.getItem("loadforge_api_base") || "",
     apiKey: sessionStorage.getItem("loadforge_api_key") || "",
-    filter: "ALL",
-    selectedTestId: null,
     tests: [],
-    results: new Map(), // test_id -> TestResultSummary
-    seriesByTest: new Map(), // test_id -> { labels, rps, p50, p95, p99 }
-    stats: {
-      total_tests: 0,
-      running_tests: 0,
-      queue_depth: 0,
-    },
-    workerFleet: {
-      currentReplicas: MIN_PODS,
-      desiredReplicas: MIN_PODS,
-      busyCount: 0,
-      cooldownRemaining: 0,
-      labels: [],
-      replicasHistory: [],
-      queueHistory: [],
-      events: [],
-    },
-    livePollTimer: null,
-    simTimer: null,
+    results: new Map(),
+    seriesByTest: new Map(),
+    queueDepth: 0,
+    workers: MIN_WORKERS,
+    runningCount: 0,
     activeSim: null,
-    charts: {
-      telemetry: null,
-      autoscaler: null,
-      distribution: null,
-    },
+    simTimer: null,
+    livePollTimer: null,
+    chart: null,
   };
 
-  // ── DOM Helpers ──────────────────────────────────────────────────────────
   const $ = (id) => document.getElementById(id);
 
-  function escapeHtml(str) {
-    return String(str ?? "")
+  function escapeHtml(value) {
+    return String(value ?? "")
       .replaceAll("&", "&amp;")
       .replaceAll("<", "&lt;")
       .replaceAll(">", "&gt;")
@@ -99,633 +100,577 @@
       .replaceAll("'", "&#39;");
   }
 
-  function formatNumber(n) {
-    return Number(n || 0).toLocaleString();
+  function fmt(num) {
+    return Math.round(Number(num || 0)).toLocaleString();
   }
 
-  function formatBytes(bytes) {
-    if (!bytes || bytes <= 0) return "0 B";
-    const units = ["B", "KB", "MB", "GB"];
-    let idx = 0;
-    let val = bytes;
-    while (val >= 1024 && idx < units.length - 1) {
-      val /= 1024;
-      idx += 1;
-    }
-    return `${val.toFixed(val >= 100 || idx === 0 ? 0 : 1)} ${units[idx]}`;
+  function fmtPct(num) {
+    const val = Number(num || 0);
+    if (val === 0) return "0%";
+    return val < 1 ? `${val.toFixed(1)}%` : `${val.toFixed(1)}%`;
   }
 
-  function formatTime(iso) {
-    if (!iso) return "—";
-    const d = new Date(iso);
-    if (Number.isNaN(d.getTime())) return "—";
-    return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
-  }
-
-  function shortStamp() {
-    return new Date().toLocaleTimeString([], { hour12: false, minute: "2-digit", second: "2-digit" });
-  }
-
-  function uuidLike() {
+  function uuid() {
     if (crypto && typeof crypto.randomUUID === "function") return crypto.randomUUID();
     return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
       const r = (Math.random() * 16) | 0;
-      const v = c === "x" ? r : (r & 0x3) | 0x8;
-      return v.toString(16);
+      return (c === "x" ? r : (r & 0x3) | 0x8).toString(16);
     });
   }
 
-  function getApiUrl(path) {
-    const base = state.apiBase.trim().replace(/\/+$/, "");
-    return `${base}${path}`;
+  function timeLabel() {
+    return new Date().toLocaleTimeString([], {
+      hour12: false,
+      minute: "2-digit",
+      second: "2-digit",
+    });
   }
 
-  function getHeaders(includeJson = false) {
+  function syncUrl() {
+    const next = new URLSearchParams();
+    next.set("mode", state.mode);
+    if (state.chartTab !== "speed") next.set("chart", state.chartTab);
+    if (state.filter !== "all") next.set("filter", state.filter);
+    if (state.selectedTestId) next.set("test", state.selectedTestId);
+    const qs = next.toString();
+    const url = qs ? `${window.location.pathname}?${qs}` : window.location.pathname;
+    window.history.replaceState(null, "", url);
+  }
+
+  function apiUrl(path) {
+    return `${state.apiBase.trim().replace(/\/+$/, "")}${path}`;
+  }
+
+  function apiHeaders(json = false) {
     const h = {};
-    if (includeJson) h["Content-Type"] = "application/json";
+    if (json) h["Content-Type"] = "application/json";
     if (state.apiKey.trim()) h["X-API-Key"] = state.apiKey.trim();
     return h;
   }
 
-  // ── Demo Data Seeding ────────────────────────────────────────────────────
-  function buildHistoricalSeries(profile, points = 16) {
+  function showError(elId, message) {
+    const el = $(elId);
+    if (!message) {
+      el.textContent = "";
+      el.classList.add("hidden");
+      return;
+    }
+    el.textContent = message;
+    el.classList.remove("hidden");
+  }
+
+  // Demo seed data
+  function buildSeries(profile, workersPeak) {
+    const points = 12;
     const labels = [];
     const rps = [];
-    const p50 = [];
-    const p95 = [];
-    const p99 = [];
-    const now = Date.now();
+    const wait = [];
+    const workers = [];
+    const queue = [];
 
-    for (let i = points - 1; i >= 0; i -= 1) {
-      const t = new Date(now - i * 1500);
-      labels.push(t.toLocaleTimeString([], { hour12: false, minute: "2-digit", second: "2-digit" }));
-      const ramp = i > points - 4 ? (points - i) / 4 : i < 2 ? (i + 1) / 3 : 1;
-      const jitter = 0.88 + Math.random() * 0.24;
-      rps.push(Math.round(profile.baseRps * ramp * jitter));
-      p50.push(+(profile.p50 * (0.9 + Math.random() * 0.22)).toFixed(1));
-      p95.push(+(profile.p95 * (0.88 + Math.random() * 0.26)).toFixed(1));
-      p99.push(+(profile.p99 * (0.85 + Math.random() * 0.32)).toFixed(1));
+    for (let i = 0; i < points; i += 1) {
+      labels.push(`${(i + 1) * 1}s`);
+      const progress = i / (points - 1);
+      const wave = progress < 0.2 ? 0.55 + progress * 2.2 : progress > 0.8 ? 0.72 : 1;
+      const jitter = 0.92 + Math.random() * 0.16;
+      rps.push(Math.round(profile.baseRps * wave * jitter));
+      wait.push(Math.round(profile.waitMs * (0.9 + Math.random() * 0.25)));
+
+      const active =
+        progress < 0.15
+          ? MIN_WORKERS
+          : progress < 0.55
+          ? workersPeak
+          : progress < 0.85
+          ? Math.max(MIN_WORKERS, Math.ceil(workersPeak * 0.6))
+          : MIN_WORKERS;
+      workers.push(active);
+      queue.push(progress > 0.75 ? 0 : Math.max(0, Math.round((1 - progress) * workersPeak * 1.6)));
     }
-    return { labels, rps, p50, p95, p99 };
+    return { labels, rps, wait, workers, queue };
   }
 
   function seedDemoData() {
     const now = Date.now();
     const seeds = [
       {
-        id: uuidLike(),
-        name: "Checkout API Peak Benchmark",
-        target_url: "https://api.example.com/v2/checkout",
-        method: "POST",
-        total_requests: 15000,
-        concurrency: 250,
-        timeout_seconds: 15,
+        id: "demo-fast",
+        name: "Fast server",
+        target_url: SCENARIOS.fast.target_url,
+        method: "GET",
+        total_requests: 2500,
+        concurrency: 40,
+        timeout_seconds: 10,
         status: "COMPLETED",
-        created_at: new Date(now - 1000 * 60 * 18).toISOString(),
-        profile: { baseRps: 1380, p50: 44, p95: 122, p99: 268, errorRate: 0.014, errorTypes: ["timeout", "connection_error"] },
+        created_at: new Date(now - 1000 * 60 * 14).toISOString(),
+        workersPeak: 4,
+        profile: SCENARIOS.fast.profile,
         result: {
-          total_requests_sent: 15000,
-          successful_requests: 14790,
-          failed_requests: 210,
-          avg_latency_ms: 56.4,
-          p50_latency_ms: 44.2,
-          p95_latency_ms: 121.8,
-          p99_latency_ms: 268.5,
-          requests_per_second: 1362.4,
-          total_bytes_received: 24_820_510,
-          error_distribution: { timeout: 142, connection_error: 68 },
-          started_at: new Date(now - 1000 * 60 * 18).toISOString(),
-          completed_at: new Date(now - 1000 * 60 * 18 + 11010).toISOString(),
+          total_requests_sent: 2500,
+          successful_requests: 2495,
+          failed_requests: 5,
+          avg_latency_ms: 17.8,
+          p50_latency_ms: 14.2,
+          p95_latency_ms: 31.6,
+          p99_latency_ms: 53.9,
+          requests_per_second: 974.5,
+          error_distribution: { timeout: 5 },
         },
       },
       {
-        id: uuidLike(),
-        name: "Flaky Endpoint Resilience Test",
-        target_url: "http://demo-target:8080/flaky?error_rate=0.15",
+        id: "demo-spike",
+        name: "Big traffic spike",
+        target_url: SCENARIOS.spike.target_url,
+        method: "POST",
+        total_requests: 15000,
+        concurrency: 300,
+        timeout_seconds: 15,
+        status: "COMPLETED",
+        created_at: new Date(now - 1000 * 60 * 8).toISOString(),
+        workersPeak: 8,
+        profile: SCENARIOS.spike.profile,
+        result: {
+          total_requests_sent: 15000,
+          successful_requests: 14775,
+          failed_requests: 225,
+          avg_latency_ms: 63.4,
+          p50_latency_ms: 48.1,
+          p95_latency_ms: 136.5,
+          p99_latency_ms: 264.8,
+          requests_per_second: 1468.2,
+          error_distribution: { timeout: 152, connection_error: 73 },
+        },
+      },
+      {
+        id: "demo-flaky",
+        name: "Slow and flaky server",
+        target_url: SCENARIOS.flaky.target_url,
         method: "GET",
         total_requests: 4000,
         concurrency: 80,
-        timeout_seconds: 5,
-        status: "COMPLETED",
-        created_at: new Date(now - 1000 * 60 * 8).toISOString(),
-        profile: PRESETS.flaky.profile,
-        result: {
-          total_requests_sent: 4000,
-          successful_requests: 3428,
-          failed_requests: 572,
-          avg_latency_ms: 61.8,
-          p50_latency_ms: 41.5,
-          p95_latency_ms: 164.0,
-          p99_latency_ms: 388.4,
-          requests_per_second: 534.2,
-          total_bytes_received: 1_942_300,
-          error_distribution: { http_5xx: 468, timeout: 81, connection_error: 23 },
-          started_at: new Date(now - 1000 * 60 * 8).toISOString(),
-          completed_at: new Date(now - 1000 * 60 * 8 + 7488).toISOString(),
-        },
-      },
-      {
-        id: uuidLike(),
-        name: "Local Demo Target Smoke",
-        target_url: "http://demo-target:8080/fast",
-        method: "GET",
-        total_requests: 5000,
-        concurrency: 100,
         timeout_seconds: 10,
         status: "COMPLETED",
         created_at: new Date(now - 1000 * 60 * 3).toISOString(),
-        profile: PRESETS.local.profile,
+        workersPeak: 6,
+        profile: SCENARIOS.flaky.profile,
         result: {
-          total_requests_sent: 5000,
-          successful_requests: 4992,
-          failed_requests: 8,
-          avg_latency_ms: 13.7,
-          p50_latency_ms: 10.8,
-          p95_latency_ms: 26.4,
-          p99_latency_ms: 51.9,
-          requests_per_second: 1294.8,
-          total_bytes_received: 1_620_400,
-          error_distribution: { timeout: 8 },
-          started_at: new Date(now - 1000 * 60 * 3).toISOString(),
-          completed_at: new Date(now - 1000 * 60 * 3 + 3861).toISOString(),
+          total_requests_sent: 4000,
+          successful_requests: 3420,
+          failed_requests: 580,
+          avg_latency_ms: 91.6,
+          p50_latency_ms: 54.0,
+          p95_latency_ms: 184.2,
+          p99_latency_ms: 389.4,
+          requests_per_second: 518.6,
+          error_distribution: { http_5xx: 472, timeout: 85, connection_error: 23 },
         },
       },
     ];
 
-    state.tests = seeds.map(({ profile, result, ...rest }) => rest).reverse();
+    state.tests = seeds.map(({ workersPeak, profile, result, ...rest }) => rest).reverse();
     state.results.clear();
     state.seriesByTest.clear();
 
     seeds.forEach((s) => {
       state.results.set(s.id, { test_id: s.id, ...s.result });
-      state.seriesByTest.set(s.id, buildHistoricalSeries(s.profile));
+      state.seriesByTest.set(s.id, buildSeries(s.profile, s.workersPeak));
     });
 
-    state.selectedTestId = state.tests[0].id;
-    state.stats = {
-      total_tests: state.tests.length,
-      running_tests: 0,
-      queue_depth: 0,
-    };
-
-    const wf = state.workerFleet;
-    wf.currentReplicas = MIN_PODS;
-    wf.desiredReplicas = MIN_PODS;
-    wf.busyCount = 0;
-    wf.cooldownRemaining = 0;
-    wf.labels = Array.from({ length: 12 }, (_, i) => `-${(12 - i) * 5}s`);
-    wf.replicasHistory = [2, 2, 4, 6, 6, 5, 4, 3, 2, 2, 2, 2];
-    wf.queueHistory = [0, 6, 12, 10, 6, 2, 0, 0, 0, 0, 0, 0];
-    wf.events = [
-      `[${shortStamp()}] Autoscaler reconciled: 2/10 worker pods ready (queue_depth=0)`,
-      `[${shortStamp()}] Demo dataset loaded — click "Launch Load Test" to simulate live traffic`,
-    ];
+    if (!state.tests.some((t) => t.id === state.selectedTestId)) {
+      state.selectedTestId = state.tests[0].id;
+    }
+    state.queueDepth = 0;
+    state.workers = MIN_WORKERS;
+    state.runningCount = 0;
   }
 
-  function logAutoscalerEvent(msg) {
-    state.workerFleet.events.unshift(`[${shortStamp()}] ${msg}`);
-    if (state.workerFleet.events.length > 6) {
-      state.workerFleet.events.length = 6;
-    }
-    renderAutoscalerLog();
-  }
+  // Chart (straight lines, square marks, isolated points always visible)
+  function initChart() {
+    if (typeof window.Chart === "undefined") return;
 
-  // ── Chart Initialization ─────────────────────────────────────────────────
-  function initCharts() {
-    if (typeof window.Chart === "undefined") {
-      return;
-    }
-
-    const commonGrid = { color: "rgba(148, 163, 184, 0.08)" };
-    const commonTick = { color: "#94a3b8", font: { family: "JetBrains Mono", size: 10 } };
-
-    state.charts.telemetry = new Chart($("telemetryChart"), {
+    state.chart = new Chart($("mainChart"), {
       type: "line",
       data: {
         labels: [],
-        datasets: [
-          {
-            label: "RPS",
-            data: [],
-            borderColor: "#22d3ee",
-            backgroundColor: "rgba(34, 211, 238, 0.14)",
-            yAxisID: "yRps",
-            tension: 0.35,
-            fill: true,
-            borderWidth: 2,
-            pointRadius: 2,
-          },
-          {
-            label: "p50 (ms)",
-            data: [],
-            borderColor: "#34d399",
-            yAxisID: "yLat",
-            tension: 0.35,
-            borderWidth: 2,
-            pointRadius: 1.5,
-          },
-          {
-            label: "p95 (ms)",
-            data: [],
-            borderColor: "#fbbf24",
-            yAxisID: "yLat",
-            tension: 0.35,
-            borderWidth: 2,
-            pointRadius: 1.5,
-          },
-          {
-            label: "p99 (ms)",
-            data: [],
-            borderColor: "#f87171",
-            yAxisID: "yLat",
-            tension: 0.35,
-            borderWidth: 2,
-            borderDash: [5, 4],
-            pointRadius: 1.5,
-          },
-        ],
+        datasets: [],
       },
       options: {
         responsive: true,
         maintainAspectRatio: false,
+        animation: false,
         interaction: { mode: "index", intersect: false },
         plugins: {
           legend: {
-            labels: { color: "#cbd5e1", boxWidth: 10, usePointStyle: true, font: { size: 11 } },
+            align: "start",
+            labels: {
+              color: "#64748b",
+              boxWidth: 10,
+              boxHeight: 10,
+              usePointStyle: true,
+              pointStyle: "rect",
+              font: { family: "Inter", size: 12 },
+            },
+          },
+          tooltip: {
+            backgroundColor: "#0f172a",
+            titleFont: { family: "Inter", size: 12 },
+            bodyFont: { family: "Inter", size: 12 },
+            cornerRadius: 4,
+            padding: 10,
           },
         },
         scales: {
-          x: { grid: commonGrid, ticks: commonTick },
-          yRps: {
+          x: {
+            grid: { display: false },
+            border: { color: "#e2e8f0" },
+            ticks: {
+              color: "#64748b",
+              font: { family: "Inter", size: 11 },
+              maxTicksLimit: 8,
+            },
+          },
+          yLeft: {
             type: "linear",
             position: "left",
             beginAtZero: true,
-            grid: commonGrid,
-            ticks: commonTick,
-            title: { display: true, text: "Requests / sec", color: "#64748b", font: { size: 11 } },
+            grid: { color: "#f1f5f9" },
+            border: { display: false },
+            ticks: { color: "#64748b", font: { family: "Inter", size: 11 } },
           },
-          yLat: {
+          yRight: {
             type: "linear",
             position: "right",
             beginAtZero: true,
-            grid: { drawOnChartArea: false },
-            ticks: commonTick,
-            title: { display: true, text: "Latency (ms)", color: "#64748b", font: { size: 11 } },
+            grid: { display: false },
+            border: { display: false },
+            ticks: { color: "#64748b", font: { family: "Inter", size: 11 } },
           },
         },
       },
     });
-
-    state.charts.autoscaler = new Chart($("autoscalerChart"), {
-      type: "line",
-      data: {
-        labels: [],
-        datasets: [
-          {
-            label: "Worker Pods",
-            data: [],
-            borderColor: "#a78bfa",
-            backgroundColor: "rgba(167, 139, 250, 0.16)",
-            stepped: true,
-            fill: true,
-            borderWidth: 2,
-            pointRadius: 0,
-            yAxisID: "yPods",
-          },
-          {
-            label: "Queue Depth",
-            data: [],
-            borderColor: "#fbbf24",
-            tension: 0.25,
-            borderWidth: 1.75,
-            pointRadius: 0,
-            yAxisID: "yQueue",
-          },
-        ],
-      },
-      options: {
-        responsive: true,
-        maintainAspectRatio: false,
-        interaction: { mode: "index", intersect: false },
-        plugins: {
-          legend: {
-            labels: { color: "#cbd5e1", boxWidth: 9, usePointStyle: true, font: { size: 10 } },
-          },
-        },
-        scales: {
-          x: { grid: commonGrid, ticks: { ...commonTick, maxTicksLimit: 6 } },
-          yPods: {
-            type: "linear",
-            position: "left",
-            min: 0,
-            max: MAX_PODS + 1,
-            grid: commonGrid,
-            ticks: { ...commonTick, stepSize: 2 },
-          },
-          yQueue: {
-            type: "linear",
-            position: "right",
-            min: 0,
-            suggestedMax: 12,
-            grid: { drawOnChartArea: false },
-            ticks: commonTick,
-          },
-        },
-      },
-    });
-
-    state.charts.distribution = new Chart($("distributionChart"), {
-      type: "doughnut",
-      data: {
-        labels: [],
-        datasets: [
-          {
-            data: [],
-            backgroundColor: ["#34d399", "#fbbf24", "#f87171", "#a78bfa", "#38bdf8", "#fb7185"],
-            borderColor: "#111827",
-            borderWidth: 2,
-          },
-        ],
-      },
-      options: {
-        responsive: true,
-        maintainAspectRatio: false,
-        cutout: "66%",
-        plugins: {
-          legend: { display: false },
-        },
-      },
-    });
   }
 
-  // ── Rendering ────────────────────────────────────────────────────────────
-  function renderModeUI() {
-    const badge = $("modeBadge");
-    const label = $("modeBadgeLabel");
-    if (state.mode === "live") {
-      badge.className = "mode-badge mode-live";
-      label.textContent = "Live API";
-      $("demoBanner").classList.add("hidden");
-      $("liveBanner").classList.remove("hidden");
-      $("liveEndpointLabel").textContent = state.apiBase || window.location.origin;
-    } else {
-      badge.className = "mode-badge mode-demo";
-      label.textContent = "Demo Mode";
-      $("demoBanner").classList.remove("hidden");
-      $("liveBanner").classList.add("hidden");
-    }
-  }
-
-  function renderKpis() {
-    const totalTests = state.stats.total_tests || state.tests.length;
-    const runningTests =
-      state.mode === "live"
-        ? state.stats.running_tests
-        : state.tests.filter((t) => t.status === "RUNNING").length;
-
-    const selectedResult = state.selectedTestId ? state.results.get(state.selectedTestId) : null;
-    const selectedSeries = state.selectedTestId ? state.seriesByTest.get(state.selectedTestId) : null;
-
-    let peakRps = selectedResult ? selectedResult.requests_per_second : 0;
-    if (selectedSeries && selectedSeries.rps.length) {
-      peakRps = Math.max(peakRps, ...selectedSeries.rps);
-    }
-
-    let successRate = "—";
-    if (selectedResult && selectedResult.total_requests_sent > 0) {
-      const pct = (selectedResult.successful_requests / selectedResult.total_requests_sent) * 100;
-      successRate = `${pct.toFixed(1)}%`;
-    }
-
-    $("kpiTotalTests").textContent = formatNumber(totalTests);
-    $("kpiActiveTests").textContent = formatNumber(runningTests);
-    $("kpiQueueDepth").textContent = formatNumber(state.stats.queue_depth);
-    $("kpiWorkers").textContent = `${state.workerFleet.currentReplicas} / ${MAX_PODS}`;
-    $("kpiWorkersMeta").textContent =
-      state.workerFleet.busyCount > 0
-        ? `${state.workerFleet.busyCount} busy executing batches`
-        : state.workerFleet.cooldownRemaining > 0
-        ? `Scale-down cooldown (${state.workerFleet.cooldownRemaining} ticks)`
-        : "Autoscaler idle";
-    $("kpiPeakRps").innerHTML = `${formatNumber(Math.round(peakRps))} <span class="unit">rps</span>`;
-    $("kpiSuccessRate").textContent = successRate;
-  }
-
-  function renderPodGrid() {
-    const grid = $("podGrid");
-    const { currentReplicas, desiredReplicas, busyCount, cooldownRemaining } = state.workerFleet;
-    const html = [];
-
-    for (let i = 1; i <= MAX_PODS; i += 1) {
-      let cls = "off";
-      let statusText = "scaled 0";
-      if (i <= currentReplicas) {
-        if (i <= busyCount) {
-          cls = "busy";
-          statusText = "busy";
-        } else {
-          cls = "idle";
-          statusText = "idle";
-        }
-      } else if (i <= desiredReplicas) {
-        cls = "scaling";
-        statusText = "starting";
-      }
-      html.push(
-        `<div class="pod-tile ${cls}">worker-${String(i).padStart(2, "0")}<span class="pod-state">${statusText}</span></div>`
-      );
-    }
-
-    grid.innerHTML = html.join("");
-
-    const cd = $("cooldownBadge");
-    if (desiredReplicas > currentReplicas) {
-      cd.className = "pill pill-active";
-      cd.textContent = `Scaling → ${desiredReplicas}`;
-    } else if (cooldownRemaining > 0) {
-      cd.className = "pill pill-warn";
-      cd.textContent = `Cooldown: ${(cooldownRemaining * 0.5).toFixed(1)}s`;
-    } else {
-      cd.className = "pill pill-idle";
-      cd.textContent = "Cooldown: ready";
-    }
-  }
-
-  function renderAutoscalerLog() {
-    const el = $("autoscalerLog");
-    el.innerHTML = state.workerFleet.events.map((line) => `<div>${escapeHtml(line)}</div>`).join("");
-  }
-
-  function renderTelemetryCharts() {
-    const test = state.tests.find((t) => t.id === state.selectedTestId) || state.tests[0];
+  function renderChart() {
+    if (!state.chart) return;
+    const test = state.tests.find((t) => t.id === state.selectedTestId) || null;
     const series = test ? state.seriesByTest.get(test.id) : null;
-    const result = test ? state.results.get(test.id) : null;
 
-    if (test) {
-      $("telemetryChartTitle").textContent = `${test.name} — Throughput & Latency`;
-      $("telemetryChartSub").textContent = `${test.method} ${test.target_url} • ${formatNumber(test.total_requests)} reqs @ concurrency ${test.concurrency}`;
-      const pill = $("streamStatusPill");
-      if (test.status === "RUNNING") {
-        pill.className = "pill pill-active";
-        pill.textContent = "Live Stream";
-      } else if (test.status === "COMPLETED") {
-        pill.className = "pill pill-ok";
-        pill.textContent = "Completed";
-      } else {
-        pill.className = "pill pill-idle";
-        pill.textContent = test.status;
-      }
+    $("chartTitle").textContent = test ? test.name : "No test selected";
+
+    document.querySelectorAll("[data-chart]").forEach((btn) => {
+      const active = btn.dataset.chart === state.chartTab;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-selected", String(active));
+    });
+
+    const c = state.chart;
+    c.data.labels = series ? series.labels : [];
+
+    if (state.chartTab === "speed") {
+      c.data.datasets = [
+        {
+          label: "Speed (visits/sec)",
+          data: series ? series.rps : [],
+          yAxisID: "yLeft",
+          borderColor: "#2563eb",
+          backgroundColor: "#2563eb",
+          borderWidth: 2,
+          tension: 0,
+          pointStyle: "rect",
+          pointRadius: 3,
+          pointHoverRadius: 5,
+          fill: false,
+        },
+        {
+          label: "Wait time (ms)",
+          data: series ? series.wait : [],
+          yAxisID: "yRight",
+          borderColor: "#0f172a",
+          backgroundColor: "#0f172a",
+          borderWidth: 2,
+          borderDash: [4, 4],
+          tension: 0,
+          pointStyle: "rect",
+          pointRadius: 3,
+          pointHoverRadius: 5,
+          fill: false,
+        },
+      ];
+      c.options.scales.yLeft.title = { display: true, text: "Visits/sec", color: "#64748b", font: { size: 11 } };
+      c.options.scales.yRight.title = { display: true, text: "Wait time (ms)", color: "#64748b", font: { size: 11 } };
+      c.options.scales.yLeft.suggestedMax = undefined;
+    } else {
+      c.data.datasets = [
+        {
+          label: "Workers",
+          data: series ? series.workers : [],
+          yAxisID: "yLeft",
+          borderColor: "#2563eb",
+          backgroundColor: "#2563eb",
+          borderWidth: 2,
+          tension: 0,
+          pointStyle: "rect",
+          pointRadius: 3,
+          pointHoverRadius: 5,
+          fill: false,
+        },
+        {
+          label: "Waiting in queue",
+          data: series ? series.queue : [],
+          yAxisID: "yRight",
+          borderColor: "#d97706",
+          backgroundColor: "#d97706",
+          borderWidth: 2,
+          tension: 0,
+          pointStyle: "rect",
+          pointRadius: 3,
+          pointHoverRadius: 5,
+          fill: false,
+        },
+      ];
+      c.options.scales.yLeft.title = { display: true, text: "Workers", color: "#64748b", font: { size: 11 } };
+      c.options.scales.yRight.title = { display: true, text: "Queue", color: "#64748b", font: { size: 11 } };
+      c.options.scales.yLeft.suggestedMax = MAX_WORKERS;
     }
 
-    if (state.charts.telemetry) {
-      const c = state.charts.telemetry;
-      c.data.labels = series ? series.labels : [];
-      c.data.datasets[0].data = series ? series.rps : [];
-      c.data.datasets[1].data = series ? series.p50 : [];
-      c.data.datasets[2].data = series ? series.p95 : [];
-      c.data.datasets[3].data = series ? series.p99 : [];
-      c.update("none");
+    c.update("none");
+  }
+
+  function renderHeaderAndControls() {
+    const modeBtn = $("modeToggleBtn");
+    if (state.mode === "demo") {
+      modeBtn.textContent = "Demo";
+      modeBtn.className = "text-btn badge-demo";
+      modeBtn.title = "Showing simulated data in your browser. Click to connect a live LoadForge server.";
+      $("useDemoBtn").classList.add("hidden");
+    } else {
+      modeBtn.textContent = "Connection";
+      modeBtn.className = "text-btn";
+      modeBtn.title = `Connected to ${state.apiBase || window.location.origin}`;
+      $("useDemoBtn").classList.remove("hidden");
     }
 
-    if (state.charts.autoscaler) {
-      const ac = state.charts.autoscaler;
-      ac.data.labels = state.workerFleet.labels;
-      ac.data.datasets[0].data = state.workerFleet.replicasHistory;
-      ac.data.datasets[1].data = state.workerFleet.queueHistory;
-      ac.update("none");
-    }
+    document.querySelectorAll("[data-scenario]").forEach((btn) => {
+      btn.classList.toggle("active", !state.customOpen && btn.dataset.scenario === state.scenario);
+    });
 
-    if (state.charts.distribution) {
-      const labels = [];
-      const data = [];
-      if (result) {
-        labels.push("2xx/3xx OK");
-        data.push(result.successful_requests);
-        const errs = result.error_distribution || {};
-        Object.entries(errs).forEach(([k, v]) => {
-          if (v > 0) {
-            labels.push(k);
-            data.push(v);
-          }
-        });
-        if (Object.keys(errs).length === 0 && result.failed_requests > 0) {
-          labels.push("failed");
-          data.push(result.failed_requests);
-        }
-      }
+    const selected = state.tests.find((t) => t.id === state.selectedTestId);
+    const isSelectedRunning = selected && (selected.status === "RUNNING" || selected.status === "PENDING");
+    const runBtn = $("runTestBtn");
 
-      const dc = state.charts.distribution;
-      dc.data.labels = labels;
-      dc.data.datasets[0].data = data;
-      dc.update("none");
-
-      const colors = dc.data.datasets[0].backgroundColor;
-      const legendEl = $("distributionLegend");
-      if (!data.length) {
-        legendEl.innerHTML = `<span class="dist-legend-item">No results yet</span>`;
-      } else {
-        legendEl.innerHTML = labels
-          .map(
-            (lbl, i) =>
-              `<span class="dist-legend-item"><span class="swatch" style="background:${colors[i % colors.length]}"></span>${escapeHtml(lbl)}: <strong>${formatNumber(data[i])}</strong></span>`
-          )
-          .join("");
-      }
+    if (state.activeSim || (state.mode === "live" && isSelectedRunning)) {
+      runBtn.textContent = "Stop test";
+      runBtn.classList.add("is-stop");
+    } else {
+      runBtn.textContent = "Run test";
+      runBtn.classList.remove("is-stop");
     }
   }
 
-  function renderInspector() {
-    const panel = $("resultsInspector");
-    const test = state.tests.find((t) => t.id === state.selectedTestId);
+  function renderSummaryAndPipeline() {
+    const test = state.tests.find((t) => t.id === state.selectedTestId) || null;
     const result = test ? state.results.get(test.id) : null;
 
-    if (!test || !result) {
-      panel.classList.add("hidden");
+    if (!test) {
+      $("pipeTestValue").textContent = "0 visits";
+      $("pipeQueueValue").textContent = `${fmt(state.queueDepth)} waiting`;
+      $("pipeWorkersValue").textContent = `${state.workers} active`;
+      $("pipeServerValue").textContent = "No data";
+      $("pipeServerValue").className = "pipe-value";
+
+      $("metricSpeed").textContent = "0 /sec";
+      $("metricWait").textContent = "0 ms";
+      $("metricErrors").textContent = "0%";
+      $("metricErrors").className = "summary-value";
       return;
     }
 
-    panel.classList.remove("hidden");
-    $("inspectorTitle").textContent = test.name;
-    const badge = $("inspectorStatusBadge");
-    badge.textContent = test.status;
-    badge.className = `status-badge status-${test.status}`;
-    $("inspectorMeta").textContent = `${test.method} ${test.target_url} • id=${test.id}`;
+    const sent = result ? result.total_requests_sent : 0;
+    const ok = result ? result.successful_requests : 0;
+    const failed = result ? result.failed_requests : 0;
+    const successRate = sent > 0 ? (ok / sent) * 100 : null;
+    const errorRate = sent > 0 ? (failed / sent) * 100 : 0;
 
-    const rate =
-      result.total_requests_sent > 0
-        ? ((result.successful_requests / result.total_requests_sent) * 100).toFixed(2)
-        : "0.00";
+    $("pipeTestValue").textContent =
+      test.status === "RUNNING" && sent > 0
+        ? `${fmt(sent)} / ${fmt(test.total_requests)}`
+        : `${fmt(test.total_requests)} visits`;
 
-    $("resTotalSent").textContent = formatNumber(result.total_requests_sent);
-    $("resSuccessRate").textContent = `${rate}%`;
-    $("resRps").textContent = `${formatNumber(result.requests_per_second)} /s`;
-    $("resAvg").textContent = `${Number(result.avg_latency_ms || 0).toFixed(1)} ms`;
-    $("resP50").textContent = `${Number(result.p50_latency_ms || 0).toFixed(1)} ms`;
-    $("resP95").textContent = `${Number(result.p95_latency_ms || 0).toFixed(1)} ms`;
-    $("resP99").textContent = `${Number(result.p99_latency_ms || 0).toFixed(1)} ms`;
-    $("resBytes").textContent = formatBytes(result.total_bytes_received);
+    $("pipeQueueValue").textContent = `${fmt(state.queueDepth)} waiting`;
+    $("pipeWorkersValue").textContent = `${state.workers} active`;
 
-    const errEntries = Object.entries(result.error_distribution || {}).filter(([, v]) => v > 0);
-    $("inspectorErrors").innerHTML = errEntries.length
-      ? errEntries.map(([k, v]) => `<span class="err-chip">${escapeHtml(k)}: ${formatNumber(v)}</span>`).join("")
-      : `<span class="pill pill-ok">Zero errors classified</span>`;
+    const serverEl = $("pipeServerValue");
+    if (successRate === null) {
+      serverEl.textContent = test.status === "RUNNING" ? "Testing" : "No data";
+      serverEl.className = "pipe-value";
+    } else {
+      serverEl.textContent = `${fmtPct(successRate)} succeeded`;
+      serverEl.className =
+        errorRate >= 5 ? "pipe-value is-error" : errorRate >= 1 ? "pipe-value is-warning" : "pipe-value";
+    }
+
+    $("metricSpeed").textContent = `${fmt(result ? result.requests_per_second : 0)} /sec`;
+
+    const waitMs = result ? result.avg_latency_ms || result.p50_latency_ms || 0 : 0;
+    $("metricWait").textContent = `${Math.round(waitMs)} ms`;
+    $("metricWaitWrap").title = result
+      ? `Typical (p50): ${Math.round(result.p50_latency_ms)} ms, Slowest 5% (p95): ${Math.round(result.p95_latency_ms)} ms, Worst 1% (p99): ${Math.round(result.p99_latency_ms)} ms, Average: ${Math.round(result.avg_latency_ms)} ms`
+      : "Response latency percentiles (p50, p95, p99)";
+
+    const errEl = $("metricErrors");
+    errEl.textContent = fmtPct(errorRate);
+    errEl.className =
+      errorRate >= 5 ? "summary-value is-error" : errorRate >= 1 ? "summary-value is-warning" : "summary-value";
+
+    const errEntries = result
+      ? Object.entries(result.error_distribution || {}).filter(([, count]) => count > 0)
+      : [];
+    $("metricErrorsWrap").title = errEntries.length
+      ? errEntries.map(([k, v]) => `${k}: ${fmt(v)}`).join(", ")
+      : "No errors recorded";
   }
 
-  function renderTable() {
-    const body = $("testsTableBody");
-    const empty = $("emptyTestsState");
-    const filtered = state.tests.filter((t) => state.filter === "ALL" || t.status === state.filter);
+  function statusBadgeHtml(status) {
+    if (status === "RUNNING" || status === "PENDING") {
+      return `<span class="status-badge status-running">Running</span>`;
+    }
+    if (status === "FAILED") {
+      return `<span class="status-badge status-failed">Failed</span>`;
+    }
+    if (status === "CANCELLED") {
+      return `<span class="status-badge status-stopped">Stopped</span>`;
+    }
+    return "";
+  }
+
+  function renderRuns() {
+    document.querySelectorAll("[data-filter]").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.filter === state.filter);
+    });
+
+    const filtered = state.tests.filter((t) => {
+      if (state.filter === "running") return t.status === "RUNNING" || t.status === "PENDING";
+      if (state.filter === "failed") return t.status === "FAILED" || t.status === "CANCELLED";
+      return true;
+    });
+
+    const body = $("runsBody");
+    const empty = $("emptyRunsState");
+    const moreWrap = $("showMoreWrap");
 
     if (!filtered.length) {
       body.innerHTML = "";
       empty.classList.remove("hidden");
+      moreWrap.classList.add("hidden");
+      $("emptyRunsText").textContent =
+        state.filter === "all"
+          ? "Run a test to measure speed, wait time, and auto-scaling."
+          : `No ${state.filter} runs right now.`;
+      $("emptyRunBtn").classList.toggle("hidden", state.filter !== "all");
       return;
     }
 
     empty.classList.add("hidden");
-    body.innerHTML = filtered
+    const visible = state.showAll ? filtered : filtered.slice(0, PAGE_SIZE);
+
+    body.innerHTML = visible
       .map((t) => {
+        const res = state.results.get(t.id);
+        const speed = res ? `${fmt(res.requests_per_second)} /sec` : "";
+        const wait = res ? `${Math.round(res.avg_latency_ms || res.p50_latency_ms || 0)} ms` : "";
         const selected = t.id === state.selectedTestId ? "selected" : "";
-        const canCancel = t.status === "RUNNING" || t.status === "PENDING";
         return `
-          <tr data-id="${escapeHtml(t.id)}" class="${selected}">
-            <td><strong>${escapeHtml(t.name)}</strong></td>
-            <td><span class="truncate-url" title="${escapeHtml(t.target_url)}">${escapeHtml(t.target_url)}</span></td>
-            <td><span class="method-badge">${escapeHtml(t.method)}</span></td>
-            <td class="mono">${formatNumber(t.total_requests)} / ${formatNumber(t.concurrency)}c</td>
-            <td><span class="status-badge status-${escapeHtml(t.status)}">${escapeHtml(t.status)}</span></td>
-            <td class="mono" style="color:var(--text-muted)">${escapeHtml(formatTime(t.created_at))}</td>
-            <td class="align-right">
-              <div class="row-actions">
-                ${canCancel ? `<button type="button" class="btn btn-danger btn-sm" data-action="cancel" data-id="${escapeHtml(t.id)}">Cancel</button>` : ""}
-                <button type="button" class="btn btn-ghost btn-sm" data-action="inspect" data-id="${escapeHtml(t.id)}">Results</button>
-              </div>
-            </td>
-          </tr>
+          <div class="runs-row runs-row-data ${selected}" role="row" tabindex="0" data-id="${escapeHtml(t.id)}">
+            <div class="run-name" role="cell">${escapeHtml(t.name)}</div>
+            <div class="run-cell" role="cell">${fmt(t.total_requests)} visits</div>
+            <div class="run-cell" role="cell">${escapeHtml(speed)}</div>
+            <div class="run-cell" role="cell">${escapeHtml(wait)}</div>
+            <div role="cell">${statusBadgeHtml(t.status)}</div>
+            <div class="run-chevron" role="cell" aria-hidden="true">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+                <path d="M6 3l5 5-5 5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </div>
+          </div>
         `;
       })
       .join("");
+
+    if (filtered.length > PAGE_SIZE) {
+      moreWrap.classList.remove("hidden");
+      $("showMoreBtn").textContent = state.showAll ? "Show less" : "Show more";
+    } else {
+      moreWrap.classList.add("hidden");
+    }
   }
 
   function renderAll() {
-    renderModeUI();
-    renderKpis();
-    renderPodGrid();
-    renderAutoscalerLog();
-    renderTelemetryCharts();
-    renderInspector();
-    renderTable();
+    $("skeletonView").classList.toggle("hidden", !state.loading);
+    $("liveView").classList.toggle("hidden", state.loading);
+    $("runsSection").classList.toggle("hidden", state.loading);
+
+    renderHeaderAndControls();
+    if (state.loading) return;
+
+    renderSummaryAndPipeline();
+    renderChart();
+    renderRuns();
   }
 
-  function showFeedback(message, isError = false) {
-    const el = $("formFeedback");
-    el.textContent = message;
-    el.className = `form-feedback ${isError ? "err" : "ok"}`;
-    clearTimeout(showFeedback._timer);
-    showFeedback._timer = setTimeout(() => el.classList.add("hidden"), 4500);
+  function fillCustomInputsFromScenario() {
+    const s = SCENARIOS[state.scenario];
+    $("customUrlInput").value = s.target_url;
+    $("customVisitsInput").value = s.total_requests;
+    $("customPeopleInput").value = s.concurrency;
+    $("customMethodInput").value = s.method;
   }
 
-  // ── Demo Mode Simulation Engine ──────────────────────────────────────────
+  function buildPayload() {
+    if (!state.customOpen) {
+      const s = SCENARIOS[state.scenario];
+      return {
+        name: s.name,
+        target_url: s.target_url,
+        method: s.method,
+        total_requests: s.total_requests,
+        concurrency: s.concurrency,
+        timeout_seconds: s.timeout_seconds,
+      };
+    }
+
+    const url = $("customUrlInput").value.trim();
+    const visits = Number($("customVisitsInput").value);
+    const people = Number($("customPeopleInput").value);
+    const method = $("customMethodInput").value;
+
+    if (!url || !/^https?:\/\//i.test(url)) {
+      throw new Error("Enter a valid http:// or https:// website URL.");
+    }
+    if (!Number.isFinite(visits) || visits < 1 || visits > 1000000) {
+      throw new Error("Total visits must be between 1 and 1,000,000.");
+    }
+    if (!Number.isFinite(people) || people < 1 || people > 10000) {
+      throw new Error("People at once must be between 1 and 10,000.");
+    }
+
+    let label = "Custom test";
+    try {
+      label = new URL(url).hostname;
+    } catch {
+      // Keep default label
+    }
+
+    return {
+      name: label,
+      target_url: url,
+      method,
+      total_requests: Math.round(visits),
+      concurrency: Math.round(people),
+      timeout_seconds: 10,
+    };
+  }
+
+  // Demo simulation
   function stopSimulation() {
     if (state.simTimer) {
       clearInterval(state.simTimer);
@@ -734,27 +679,28 @@
     state.activeSim = null;
   }
 
-  function launchDemoTest(payload) {
-    if (state.activeSim) {
-      cancelDemoTest(state.activeSim.id);
-    }
+  function startDemoTest(payload) {
+    stopSimulation();
+    showError("formError", "");
 
-    const matchingPreset = Object.values(PRESETS).find((p) => p.name === payload.name);
+    const preset = Object.values(SCENARIOS).find((s) => s.name === payload.name);
     const isFlaky = /flaky/i.test(payload.target_url);
-    const profile = matchingPreset
-      ? matchingPreset.profile
+    const profile = preset
+      ? preset.profile
       : isFlaky
-      ? PRESETS.flaky.profile
+      ? SCENARIOS.flaky.profile
       : {
-          baseRps: Math.min(2400, Math.max(250, payload.concurrency * 9.5)),
-          p50: Math.max(12, Math.round(payload.concurrency * 0.28)),
-          p95: Math.max(35, Math.round(payload.concurrency * 0.72)),
-          p99: Math.max(70, Math.round(payload.concurrency * 1.45)),
+          baseRps: Math.min(2200, Math.max(300, payload.concurrency * 9)),
+          waitMs: Math.max(15, Math.round(payload.concurrency * 0.28)),
+          p50: Math.max(12, Math.round(payload.concurrency * 0.22)),
+          p95: Math.max(30, Math.round(payload.concurrency * 0.55)),
+          p99: Math.max(60, Math.round(payload.concurrency * 1.1)),
           errorRate: payload.concurrency > 300 ? 0.03 : 0.008,
           errorTypes: ["timeout", "connection_error"],
         };
 
-    const id = uuidLike();
+    const id = uuid();
+    const batches = Math.min(MAX_WORKERS * 2, Math.max(4, Math.ceil(payload.concurrency / 22)));
     const test = {
       id,
       name: payload.name,
@@ -767,13 +713,9 @@
       created_at: new Date().toISOString(),
     };
 
-    const totalTicks = 18;
-    const batches = Math.min(MAX_PODS * 2, Math.max(4, Math.ceil(payload.concurrency / 25)));
-
     state.tests.unshift(test);
     state.selectedTestId = id;
-    state.stats.total_tests = state.tests.length;
-    state.seriesByTest.set(id, { labels: [], rps: [], p50: [], p95: [], p99: [] });
+    state.seriesByTest.set(id, { labels: [], rps: [], wait: [], workers: [], queue: [] });
     state.results.set(id, {
       test_id: id,
       total_requests_sent: 0,
@@ -784,33 +726,29 @@
       p95_latency_ms: 0,
       p99_latency_ms: 0,
       requests_per_second: 0,
-      total_bytes_received: 0,
       error_distribution: {},
-      started_at: new Date().toISOString(),
-      completed_at: null,
     });
 
+    state.queueDepth = batches;
+    state.workers = MIN_WORKERS;
     state.activeSim = {
       id,
       tick: 0,
-      totalTicks,
+      totalTicks: 16,
       remainingBatches: batches,
+      cooldown: 0,
       sent: 0,
       ok: 0,
       fail: 0,
-      bytes: 0,
       errors: {},
+      sumRps: 0,
       profile,
       targetRequests: payload.total_requests,
-      sumRps: 0,
     };
 
-    state.stats.queue_depth = batches;
-    logAutoscalerEvent(`Published ${batches} task batches to loadforge:tasks`);
-    showFeedback(`Launched simulated test "${payload.name}" (${batches} Redis Streams batches).`);
+    syncUrl();
     renderAll();
-
-    state.simTimer = setInterval(stepSimulation, 500);
+    state.simTimer = setInterval(stepSimulation, 450);
   }
 
   function stepSimulation() {
@@ -828,217 +766,177 @@
 
     sim.tick += 1;
     const progress = sim.tick / sim.totalTicks;
-    const wf = state.workerFleet;
 
-    // Drain simulated queue & drive autoscaler loop
     if (sim.remainingBatches > 0) {
-      const drained = Math.max(1, Math.min(sim.remainingBatches, Math.ceil(wf.currentReplicas / 2)));
+      const drained = Math.max(1, Math.min(sim.remainingBatches, Math.ceil(state.workers / 2)));
       sim.remainingBatches -= drained;
     }
-    state.stats.queue_depth = sim.remainingBatches;
+    state.queueDepth = sim.remainingBatches;
 
-    const calculated = Math.ceil(sim.remainingBatches / TASKS_PER_WORKER);
-    const desired = Math.max(MIN_PODS, Math.min(MAX_PODS, calculated));
-    wf.desiredReplicas = desired;
-
-    if (desired > wf.currentReplicas) {
-      wf.currentReplicas = Math.min(MAX_PODS, wf.currentReplicas + 2);
-      wf.cooldownRemaining = 0;
-      logAutoscalerEvent(`SCALE UP → ${wf.currentReplicas} pods (queue_depth=${sim.remainingBatches})`);
-    } else if (desired < wf.currentReplicas) {
-      if (wf.cooldownRemaining <= 0) {
-        wf.cooldownRemaining = COOLDOWN_TICKS;
-        logAutoscalerEvent(`Scale-down pending (target=${desired}, cooldown started)`);
+    const desired = Math.max(
+      MIN_WORKERS,
+      Math.min(MAX_WORKERS, Math.ceil(sim.remainingBatches / TASKS_PER_WORKER))
+    );
+    if (desired > state.workers) {
+      state.workers = Math.min(MAX_WORKERS, state.workers + 2);
+      sim.cooldown = 0;
+    } else if (desired < state.workers) {
+      if (sim.cooldown <= 0) {
+        sim.cooldown = COOLDOWN_TICKS;
       } else {
-        wf.cooldownRemaining -= 1;
-        if (wf.cooldownRemaining === 0) {
-          wf.currentReplicas = Math.max(desired, wf.currentReplicas - 1);
-          logAutoscalerEvent(`SCALE DOWN → ${wf.currentReplicas} pods after cooldown`);
-        }
+        sim.cooldown -= 1;
+        if (sim.cooldown === 0) state.workers = Math.max(desired, state.workers - 1);
       }
     }
 
-    wf.busyCount = sim.remainingBatches > 0 ? wf.currentReplicas : Math.max(1, Math.floor(wf.currentReplicas / 2));
-    wf.labels.push(shortStamp());
-    wf.replicasHistory.push(wf.currentReplicas);
-    wf.queueHistory.push(sim.remainingBatches);
-    if (wf.labels.length > 18) {
-      wf.labels.shift();
-      wf.replicasHistory.shift();
-      wf.queueHistory.shift();
-    }
-
-    // Generate telemetry point scaled by active workers
-    const workerFactor = wf.currentReplicas / 4;
-    const ramp = progress < 0.2 ? 0.55 + progress * 2.2 : progress > 0.85 ? 0.82 : 1.0;
-    const rps = Math.round(sim.profile.baseRps * Math.min(1.6, Math.max(0.55, workerFactor)) * ramp * (0.9 + Math.random() * 0.2));
-    const p50 = +(sim.profile.p50 * (0.92 + Math.random() * 0.2)).toFixed(1);
-    const p95 = +(sim.profile.p95 * (0.9 + Math.random() * 0.28)).toFixed(1);
-    const p99 = +(sim.profile.p99 * (0.88 + Math.random() * 0.35)).toFixed(1);
+    const factor = Math.min(1.5, Math.max(0.6, state.workers / 4));
+    const ramp = progress < 0.2 ? 0.55 + progress * 2.2 : progress > 0.85 ? 0.82 : 1;
+    const rps = Math.round(sim.profile.baseRps * factor * ramp * (0.92 + Math.random() * 0.16));
+    const wait = Math.round(sim.profile.waitMs * (0.9 + Math.random() * 0.24));
 
     const series = state.seriesByTest.get(sim.id);
-    series.labels.push(shortStamp());
+    series.labels.push(timeLabel());
     series.rps.push(rps);
-    series.p50.push(p50);
-    series.p95.push(p95);
-    series.p99.push(p99);
+    series.wait.push(wait);
+    series.workers.push(state.workers);
+    series.queue.push(state.queueDepth);
     sim.sumRps += rps;
 
     const targetSoFar = Math.round(sim.targetRequests * progress);
     const delta = Math.max(0, targetSoFar - sim.sent);
-    const fails = Math.round(delta * sim.profile.errorRate * (0.6 + Math.random() * 0.8));
-    const actualFails = Math.min(delta, fails);
-    const actualOk = delta - actualFails;
+    const fails = Math.min(
+      delta,
+      Math.round(delta * sim.profile.errorRate * (0.65 + Math.random() * 0.7))
+    );
+    const ok = delta - fails;
 
     sim.sent += delta;
-    sim.ok += actualOk;
-    sim.fail += actualFails;
-    sim.bytes += actualOk * 1024;
-
-    if (actualFails > 0) {
-      const errType = sim.profile.errorTypes[Math.floor(Math.random() * sim.profile.errorTypes.length)];
-      sim.errors[errType] = (sim.errors[errType] || 0) + actualFails;
+    sim.ok += ok;
+    sim.fail += fails;
+    if (fails > 0) {
+      const errKey = sim.profile.errorTypes[Math.floor(Math.random() * sim.profile.errorTypes.length)];
+      sim.errors[errKey] = (sim.errors[errKey] || 0) + fails;
     }
 
     const res = state.results.get(sim.id);
     res.total_requests_sent = sim.sent;
     res.successful_requests = sim.ok;
     res.failed_requests = sim.fail;
-    res.avg_latency_ms = +((p50 * 0.72 + p95 * 0.28)).toFixed(1);
-    res.p50_latency_ms = p50;
-    res.p95_latency_ms = p95;
-    res.p99_latency_ms = Math.max(res.p99_latency_ms, p99);
+    res.avg_latency_ms = wait;
+    res.p50_latency_ms = Math.round(sim.profile.p50 * (0.92 + Math.random() * 0.16));
+    res.p95_latency_ms = Math.round(sim.profile.p95 * (0.9 + Math.random() * 0.2));
+    res.p99_latency_ms = Math.max(res.p99_latency_ms, Math.round(sim.profile.p99 * (0.9 + Math.random() * 0.2)));
     res.requests_per_second = +(sim.sumRps / sim.tick).toFixed(1);
-    res.total_bytes_received = sim.bytes;
     res.error_distribution = { ...sim.errors };
 
     if (sim.tick >= sim.totalTicks) {
       test.status = "COMPLETED";
-      res.completed_at = new Date().toISOString();
-      wf.busyCount = 0;
-      wf.desiredReplicas = MIN_PODS;
-      state.stats.queue_depth = 0;
-      logAutoscalerEvent(`Test "${test.name}" aggregated → status=COMPLETED`);
+      state.queueDepth = 0;
+      state.workers = MIN_WORKERS;
       stopSimulation();
     }
 
     renderAll();
   }
 
-  function cancelDemoTest(testId) {
-    const test = state.tests.find((t) => t.id === testId);
-    if (!test) return;
-    test.status = "CANCELLED";
-    if (state.activeSim && state.activeSim.id === testId) {
-      stopSimulation();
-      state.workerFleet.busyCount = 0;
-      state.stats.queue_depth = 0;
-    }
-    logAutoscalerEvent(`Cancelled test "${test.name}"`);
+  function stopDemoTest() {
+    if (!state.activeSim) return;
+    const test = state.tests.find((t) => t.id === state.activeSim.id);
+    if (test) test.status = "CANCELLED";
+    stopSimulation();
+    state.queueDepth = 0;
+    state.workers = MIN_WORKERS;
     renderAll();
   }
 
-  // ── Live API Integration ─────────────────────────────────────────────────
+  // Live API integration
   async function probeBackend() {
-    const host = window.location.hostname;
-    const params = new URLSearchParams(window.location.search);
-    if (params.get("mode") === "demo") return false;
-    if (!state.apiBase && (host.endsWith("github.io") || window.location.protocol === "file:")) {
-      return false;
+    if (!state.apiBase) {
+      const host = window.location.hostname;
+      if (host.endsWith("github.io") || window.location.protocol === "file:") {
+        return false;
+      }
     }
-
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 1600);
+    const timer = setTimeout(() => controller.abort(), 1500);
     try {
-      const res = await fetch(getApiUrl("/readyz"), { signal: controller.signal });
-      if (!res.ok) return false;
-      const data = await res.json();
-      updateHealthPills(data.checks || {});
-      return true;
+      const res = await fetch(apiUrl("/readyz"), { signal: controller.signal });
+      return res.ok;
     } catch {
       return false;
     } finally {
-      clearTimeout(timeout);
+      clearTimeout(timer);
     }
   }
 
-  function updateHealthPills(checks) {
-    const el = $("liveHealthPills");
-    el.innerHTML = Object.entries(checks)
-      .map(
-        ([name, ok]) =>
-          `<span class="pill ${ok ? "pill-ok" : "pill-warn"}">${escapeHtml(name)}: ${ok ? "ok" : "down"}</span>`
-      )
-      .join("");
-  }
-
-  async function refreshLiveData() {
+  async function refreshLive() {
     try {
       const [statsRes, testsRes] = await Promise.all([
-        fetch(getApiUrl("/api/v1/stats"), { headers: getHeaders() }),
-        fetch(getApiUrl("/api/v1/tests?limit=50"), { headers: getHeaders() }),
+        fetch(apiUrl("/api/v1/stats"), { headers: apiHeaders() }),
+        fetch(apiUrl("/api/v1/tests?limit=50"), { headers: apiHeaders() }),
       ]);
 
       if (statsRes.status === 401 || testsRes.status === 401) {
-        showFeedback("API returned 401 Unauthorized. Set X-API-Key in API Settings.", true);
+        showError("connectionError", "API key required. Enter a valid key and click Connect.");
+        $("connectionBar").classList.remove("hidden");
+        state.loading = false;
+        renderAll();
         return;
       }
 
       if (statsRes.ok) {
-        state.stats = await statsRes.json();
-        const wf = state.workerFleet;
-        const desired = Math.max(MIN_PODS, Math.min(MAX_PODS, Math.ceil((state.stats.queue_depth || 0) / TASKS_PER_WORKER)));
-        wf.desiredReplicas = desired;
-        wf.currentReplicas = state.stats.running_tests > 0 ? Math.max(MIN_PODS, desired) : MIN_PODS;
-        wf.busyCount = state.stats.running_tests > 0 ? wf.currentReplicas : 0;
-        wf.labels.push(shortStamp());
-        wf.replicasHistory.push(wf.currentReplicas);
-        wf.queueHistory.push(state.stats.queue_depth || 0);
-        if (wf.labels.length > 18) {
-          wf.labels.shift();
-          wf.replicasHistory.shift();
-          wf.queueHistory.shift();
-        }
+        const s = await statsRes.json();
+        state.queueDepth = s.queue_depth || 0;
+        state.runningCount = s.running_tests || 0;
+        state.workers = Math.max(
+          MIN_WORKERS,
+          Math.min(MAX_WORKERS, Math.ceil(state.queueDepth / TASKS_PER_WORKER))
+        );
       }
 
       if (testsRes.ok) {
         state.tests = await testsRes.json();
-        if (!state.selectedTestId && state.tests.length) {
-          state.selectedTestId = state.tests[0].id;
+        if (!state.tests.some((t) => t.id === state.selectedTestId)) {
+          state.selectedTestId = state.tests.length ? state.tests[0].id : null;
         }
-        if (state.selectedTestId) {
-          await fetchLiveResult(state.selectedTestId);
-        }
+        await Promise.all(
+          state.tests.slice(0, 12).map((t) => fetchLiveResult(t.id, t.id === state.selectedTestId))
+        );
       }
 
+      state.loading = false;
       renderAll();
     } catch (err) {
-      showFeedback(`Live refresh failed: ${err.message}`, true);
+      state.loading = false;
+      showError("formError", `Could not reach server: ${err.message}`);
+      renderAll();
     }
   }
 
-  async function fetchLiveResult(testId) {
+  async function fetchLiveResult(testId, updateSeries = false) {
     try {
-      const res = await fetch(getApiUrl(`/api/v1/tests/${testId}/results`), { headers: getHeaders() });
+      const res = await fetch(apiUrl(`/api/v1/tests/${testId}/results`), {
+        headers: apiHeaders(),
+      });
       if (!res.ok) return;
       const data = await res.json();
       state.results.set(testId, data);
 
-      if (!state.seriesByTest.has(testId)) {
+      if (updateSeries && !state.seriesByTest.has(testId)) {
         state.seriesByTest.set(testId, {
-          labels: ["start", "p50", "p95", "p99", "end"],
+          labels: ["Start", "p50", "p95", "p99", "End"],
           rps: [0, data.requests_per_second, data.requests_per_second, data.requests_per_second, 0],
-          p50: [0, data.p50_latency_ms, data.p50_latency_ms, data.p50_latency_ms, 0],
-          p95: [0, data.p95_latency_ms, data.p95_latency_ms, data.p95_latency_ms, 0],
-          p99: [0, data.p99_latency_ms, data.p99_latency_ms, data.p99_latency_ms, 0],
+          wait: [0, data.p50_latency_ms, data.p95_latency_ms, data.p99_latency_ms, 0],
+          workers: [MIN_WORKERS, state.workers, state.workers, MIN_WORKERS, MIN_WORKERS],
+          queue: [0, state.queueDepth, 0, 0, 0],
         });
       }
     } catch {
-      // Test may still be running without aggregated results yet
+      // Test may still be running without aggregated results
     }
   }
 
-  async function switchToMode(mode) {
+  async function switchMode(mode) {
     stopSimulation();
     if (state.livePollTimer) {
       clearInterval(state.livePollTimer);
@@ -1046,210 +944,200 @@
     }
 
     state.mode = mode;
+    showError("formError", "");
+    showError("connectionError", "");
+    syncUrl();
+
     if (mode === "live") {
       state.tests = [];
       state.results.clear();
       state.seriesByTest.clear();
-      state.selectedTestId = null;
-      state.workerFleet.labels = [];
-      state.workerFleet.replicasHistory = [];
-      state.workerFleet.queueHistory = [];
-      state.workerFleet.events = [`[${shortStamp()}] Connected to Live Orchestrator API`];
-      await refreshLiveData();
-      state.livePollTimer = setInterval(refreshLiveData, 2500);
+      state.loading = true;
+      renderAll();
+      await refreshLive();
+      state.livePollTimer = setInterval(refreshLive, 2500);
     } else {
+      state.loading = false;
       seedDemoData();
+      syncUrl();
       renderAll();
     }
   }
 
-  // ── Event Wiring ─────────────────────────────────────────────────────────
-  function wireEvents() {
-    // Presets
-    document.querySelectorAll(".chip[data-preset]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const p = PRESETS[btn.dataset.preset];
-        if (!p) return;
-        $("testName").value = p.name;
-        $("targetUrl").value = p.target_url;
-        $("httpMethod").value = p.method;
-        $("totalRequests").value = p.total_requests;
-        $("concurrency").value = p.concurrency;
-        $("timeoutSeconds").value = p.timeout_seconds;
+  async function handleRunOrStop() {
+    if (state.activeSim) {
+      stopDemoTest();
+      return;
+    }
+
+    const selected = state.tests.find((t) => t.id === state.selectedTestId);
+    if (state.mode === "live" && selected && (selected.status === "RUNNING" || selected.status === "PENDING")) {
+      const res = await fetch(apiUrl(`/api/v1/tests/${selected.id}/cancel`), {
+        method: "POST",
+        headers: apiHeaders(),
       });
-    });
+      if (res.ok) {
+        await refreshLive();
+      } else {
+        showError("formError", `Could not stop test (HTTP ${res.status}).`);
+      }
+      return;
+    }
 
-    // Launch form
-    $("createTestForm").addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const payload = {
-        name: $("testName").value.trim(),
-        target_url: $("targetUrl").value.trim(),
-        method: $("httpMethod").value,
-        total_requests: Number($("totalRequests").value),
-        concurrency: Number($("concurrency").value),
-        timeout_seconds: Number($("timeoutSeconds").value),
-      };
+    let payload;
+    try {
+      payload = buildPayload();
+    } catch (err) {
+      showError("formError", err.message);
+      $("customPanel").classList.remove("hidden");
+      state.customOpen = true;
+      return;
+    }
 
-      if (state.mode === "demo") {
-        launchDemoTest(payload);
+    showError("formError", "");
+    if (state.mode === "demo") {
+      startDemoTest(payload);
+      return;
+    }
+
+    $("runTestBtn").disabled = true;
+    try {
+      const res = await fetch(apiUrl("/api/v1/tests"), {
+        method: "POST",
+        headers: apiHeaders(true),
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showError("formError", data.detail || `Could not start test (HTTP ${res.status}).`);
         return;
       }
+      state.selectedTestId = data.id;
+      syncUrl();
+      await refreshLive();
+    } catch (err) {
+      showError("formError", `Could not reach server: ${err.message}`);
+    } finally {
+      $("runTestBtn").disabled = false;
+    }
+  }
 
-      $("launchBtn").disabled = true;
-      try {
-        const res = await fetch(getApiUrl("/api/v1/tests"), {
-          method: "POST",
-          headers: getHeaders(true),
-          body: JSON.stringify(payload),
-        });
-        const data = await res.json();
-        if (!res.ok) {
-          showFeedback(data.detail || `Error HTTP ${res.status}`, true);
-          return;
-        }
-        state.selectedTestId = data.id;
-        showFeedback(`Queued load test "${data.name}" (${data.id.slice(0, 8)}…)`);
-        await refreshLiveData();
-      } catch (err) {
-        showFeedback(`Failed to reach Orchestrator: ${err.message}`, true);
-      } finally {
-        $("launchBtn").disabled = false;
-      }
-    });
-
-    // Filters
-    document.querySelectorAll(".filter-btn[data-filter]").forEach((btn) => {
+  // Events
+  function wireEvents() {
+    document.querySelectorAll("[data-scenario]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        document.querySelectorAll(".filter-btn").forEach((b) => b.classList.remove("active"));
-        btn.classList.add("active");
-        state.filter = btn.dataset.filter;
-        renderTable();
+        state.scenario = btn.dataset.scenario;
+        state.customOpen = false;
+        $("customPanel").classList.add("hidden");
+        $("customToggleBtn").setAttribute("aria-expanded", "false");
+        fillCustomInputsFromScenario();
+        showError("formError", "");
+        renderHeaderAndControls();
       });
     });
 
-    // Table actions
-    $("testsTableBody").addEventListener("click", async (e) => {
-      const actionBtn = e.target.closest("button[data-action]");
-      if (actionBtn) {
-        const { action, id } = actionBtn.dataset;
-        if (action === "cancel") {
-          if (state.mode === "demo") {
-            cancelDemoTest(id);
-          } else {
-            const res = await fetch(getApiUrl(`/api/v1/tests/${id}/cancel`), {
-              method: "POST",
-              headers: getHeaders(),
-            });
-            if (res.ok) {
-              showFeedback("Test cancellation requested.");
-              await refreshLiveData();
-            } else {
-              showFeedback(`Cancel failed (HTTP ${res.status})`, true);
-            }
-          }
-          return;
-        }
-        if (action === "inspect") {
-          state.selectedTestId = id;
-          if (state.mode === "live") await fetchLiveResult(id);
-          renderAll();
-          $("resultsInspector").scrollIntoView({ behavior: "smooth", block: "nearest" });
-          return;
-        }
-      }
-
-      const row = e.target.closest("tr[data-id]");
-      if (row) {
-        state.selectedTestId = row.dataset.id;
-        if (state.mode === "live") await fetchLiveResult(row.dataset.id);
-        renderAll();
-      }
+    $("customToggleBtn").addEventListener("click", () => {
+      state.customOpen = !state.customOpen;
+      $("customPanel").classList.toggle("hidden", !state.customOpen);
+      $("customToggleBtn").setAttribute("aria-expanded", String(state.customOpen));
+      if (state.customOpen) fillCustomInputsFromScenario();
+      renderHeaderAndControls();
     });
 
-    $("closeInspectorBtn").addEventListener("click", () => {
-      $("resultsInspector").classList.add("hidden");
+    $("runTestBtn").addEventListener("click", handleRunOrStop);
+    $("emptyRunBtn").addEventListener("click", handleRunOrStop);
+
+    $("customForm").addEventListener("submit", (e) => {
+      e.preventDefault();
+      handleRunOrStop();
     });
 
-    // Mode toggle & API settings popover
-    const popover = $("apiSettingsPopover");
-    const togglePopover = () => {
-      const willOpen = popover.classList.contains("hidden");
-      popover.classList.toggle("hidden", !willOpen);
-      $("settingsToggle").setAttribute("aria-expanded", String(willOpen));
-    };
-
-    $("settingsToggle").addEventListener("click", togglePopover);
-    $("bannerConnectBtn").addEventListener("click", () => {
-      popover.classList.remove("hidden");
-      $("settingsToggle").setAttribute("aria-expanded", "true");
+    document.querySelectorAll("[data-chart]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.chartTab = btn.dataset.chart;
+        syncUrl();
+        renderChart();
+      });
     });
 
-    $("modeBadge").addEventListener("click", async () => {
-      if (state.mode === "demo") {
-        const reachable = await probeBackend();
-        if (reachable) {
-          await switchToMode("live");
-        } else {
-          popover.classList.remove("hidden");
-          $("settingsStatus").textContent = "No Orchestrator reachable yet. Enter URL or run docker compose up.";
-        }
-      } else {
-        await switchToMode("demo");
-      }
+    document.querySelectorAll("[data-filter]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.filter = btn.dataset.filter;
+        state.showAll = false;
+        syncUrl();
+        renderRuns();
+      });
     });
 
-    $("saveSettingsBtn").addEventListener("click", async () => {
-      state.apiBase = $("apiBaseUrl").value.trim();
+    $("runsBody").addEventListener("click", async (e) => {
+      const row = e.target.closest("[data-id]");
+      if (!row) return;
+      state.selectedTestId = row.dataset.id;
+      syncUrl();
+      if (state.mode === "live") await fetchLiveResult(state.selectedTestId, true);
+      renderAll();
+    });
+
+    $("runsBody").addEventListener("keydown", (e) => {
+      if (e.key !== "Enter" && e.key !== " ") return;
+      const row = e.target.closest("[data-id]");
+      if (!row) return;
+      e.preventDefault();
+      row.click();
+    });
+
+    $("showMoreBtn").addEventListener("click", () => {
+      state.showAll = !state.showAll;
+      renderRuns();
+    });
+
+    $("modeToggleBtn").addEventListener("click", () => {
+      const bar = $("connectionBar");
+      const open = bar.classList.contains("hidden");
+      bar.classList.toggle("hidden", !open);
+      $("modeToggleBtn").setAttribute("aria-expanded", String(open));
+      showError("connectionError", "");
+    });
+
+    $("connectionForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      state.apiBase = $("serverUrlInput").value.trim();
       state.apiKey = $("apiKeyInput").value.trim();
       sessionStorage.setItem("loadforge_api_base", state.apiBase);
       sessionStorage.setItem("loadforge_api_key", state.apiKey);
-      $("settingsStatus").textContent = "Checking /readyz...";
+      showError("connectionError", "");
 
       const ok = await probeBackend();
-      if (ok) {
-        $("settingsStatus").textContent = "Connected! Switched to Live API mode.";
-        popover.classList.add("hidden");
-        await switchToMode("live");
-      } else {
-        $("settingsStatus").textContent = "Could not reach /readyz. Staying in current mode.";
+      if (!ok) {
+        showError("connectionError", "Could not reach a LoadForge server at that URL.");
+        return;
       }
+      $("connectionBar").classList.add("hidden");
+      $("modeToggleBtn").setAttribute("aria-expanded", "false");
+      await switchMode("live");
     });
 
     $("useDemoBtn").addEventListener("click", async () => {
-      popover.classList.add("hidden");
-      await switchToMode("demo");
-    });
-
-    document.addEventListener("click", (e) => {
-      if (
-        !popover.classList.contains("hidden") &&
-        !popover.contains(e.target) &&
-        e.target !== $("settingsToggle") &&
-        e.target !== $("bannerConnectBtn") &&
-        !$("modeBadge").contains(e.target)
-      ) {
-        popover.classList.add("hidden");
-        $("settingsToggle").setAttribute("aria-expanded", "false");
-      }
+      $("connectionBar").classList.add("hidden");
+      $("modeToggleBtn").setAttribute("aria-expanded", "false");
+      await switchMode("demo");
     });
   }
 
-  // ── Boot ─────────────────────────────────────────────────────────────────
   async function boot() {
-    $("apiBaseUrl").value = state.apiBase;
+    $("serverUrlInput").value = state.apiBase;
     $("apiKeyInput").value = state.apiKey;
-
-    initCharts();
+    fillCustomInputsFromScenario();
+    initChart();
     wireEvents();
 
-    const liveAvailable = await probeBackend();
-    if (liveAvailable) {
-      await switchToMode("live");
-    } else {
-      seedDemoData();
-      renderAll();
+    if (params.get("mode") === "demo") {
+      await switchMode("demo");
+      return;
     }
+
+    const reachable = await probeBackend();
+    await switchMode(reachable ? "live" : "demo");
   }
 
   if (document.readyState === "loading") {
