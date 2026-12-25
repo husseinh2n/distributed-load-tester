@@ -268,6 +268,38 @@ a:focus-visible {
   padding-top: 24px;
 }
 
+.intro-line {
+  margin: 0 0 16px;
+  font-size: 14px;
+  color: var(--text-secondary);
+}
+
+.scenario-hint {
+  margin: 10px 0 0;
+  min-height: 20px;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.guide-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 20px;
+}
+
+.guide-title {
+  margin: 0 0 4px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.guide-text {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
 /* Controls bar */
 .controls-bar {
   display: flex;
@@ -585,6 +617,11 @@ a:focus-visible {
 @media (max-width: 720px) {
   .page {
     padding: 0 16px 36px;
+  }
+
+  .guide-grid {
+    grid-template-columns: 1fr;
+    gap: 12px;
   }
 
   .pipeline {

@@ -21,6 +21,13 @@
 
       <nav class="header-nav" aria-label="Primary actions">
         <button
+          id="howItWorksBtn"
+          class="text-btn"
+          type="button"
+          aria-expanded="false"
+          aria-controls="howItWorksPanel"
+        >How it works</button>
+        <button
           id="modeToggleBtn"
           class="text-btn badge-demo"
           type="button"
@@ -55,7 +62,26 @@
       <p id="connectionError" class="inline-error hidden" role="alert"></p>
     </section>
 
+    <section id="howItWorksPanel" class="inline-panel hidden" aria-label="How LoadForge works">
+      <div class="guide-grid">
+        <div>
+          <p class="guide-title">Split the traffic</p>
+          <p class="guide-text">Large tests are broken into smaller batches and placed in a queue.</p>
+        </div>
+        <div>
+          <p class="guide-title">Scale automatically</p>
+          <p class="guide-text">Extra workers start when the queue grows and stop once traffic clears.</p>
+        </div>
+        <div>
+          <p class="guide-title">Measure the server</p>
+          <p class="guide-text">Speed, wait time, and errors are combined into one summary.</p>
+        </div>
+      </div>
+    </section>
+
     <main class="main">
+      <p class="intro-line">Simulate heavy website traffic to test how a server holds up under load.</p>
+
       <!-- Scenario & Action Bar -->
       <section class="controls-bar" aria-label="Load test controls">
         <div class="segmented" role="group" aria-label="Test scenario">
@@ -75,6 +101,7 @@
           <button id="runTestBtn" class="btn-primary" type="button">Run test</button>
         </div>
       </section>
+      <p id="scenarioHint" class="scenario-hint">Sends 2,500 visits from 40 people at once to a healthy server.</p>
 
       <section id="customPanel" class="inline-panel hidden" aria-label="Custom test settings">
         <form id="customForm" class="inline-form" novalidate>
@@ -124,19 +151,19 @@
           <!-- 4-step flat pipeline strip -->
           <div class="pipeline" role="group" aria-label="Request flow">
             <div class="pipe-step" title="Total HTTP requests dispatched by the orchestrator">
-              <span class="pipe-label">Test</span>
+              <span class="pipe-label">Visits sent</span>
               <span id="pipeTestValue" class="pipe-value">0 visits</span>
             </div>
             <div class="pipe-step" title="Pending task batches waiting in Redis Streams">
-              <span class="pipe-label">Queue</span>
+              <span class="pipe-label">Waiting in line</span>
               <span id="pipeQueueValue" class="pipe-value">0 waiting</span>
             </div>
             <div class="pipe-step" title="Containerized worker pods auto-scaled by Kubernetes based on queue depth">
-              <span class="pipe-label">Workers</span>
+              <span class="pipe-label">Active workers</span>
               <span id="pipeWorkersValue" class="pipe-value">2 active</span>
             </div>
             <div class="pipe-step" title="Percentage of HTTP 2xx and 3xx responses from the target server">
-              <span class="pipe-label">Server</span>
+              <span class="pipe-label">Server health</span>
               <span id="pipeServerValue" class="pipe-value">No data</span>
             </div>
           </div>

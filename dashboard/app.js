@@ -5,6 +5,7 @@
   const SCENARIOS = {
     fast: {
       name: "Fast server",
+      description: "Sends 2,500 visits from 40 people at once to a healthy server.",
       target_url: "http://demo-target:8080/fast",
       method: "GET",
       total_requests: 2500,
@@ -22,6 +23,7 @@
     },
     spike: {
       name: "Big traffic spike",
+      description: "Sends 15,000 visits from 300 people at once so extra workers start automatically.",
       target_url: "https://api.example.com/checkout",
       method: "POST",
       total_requests: 15000,
@@ -39,6 +41,7 @@
     },
     flaky: {
       name: "Slow and flaky server",
+      description: "Sends 4,000 visits from 80 people at once to an overloaded server to surface errors.",
       target_url: "http://demo-target:8080/flaky?error_rate=0.15",
       method: "GET",
       total_requests: 4000,
@@ -453,6 +456,10 @@
     document.querySelectorAll("[data-scenario]").forEach((btn) => {
       btn.classList.toggle("active", !state.customOpen && btn.dataset.scenario === state.scenario);
     });
+
+    $("scenarioHint").textContent = state.customOpen
+      ? "Enter a website URL, total visits, and people at once."
+      : SCENARIOS[state.scenario].description;
 
     const selected = state.tests.find((t) => t.id === state.selectedTestId);
     const isSelectedRunning = selected && (selected.status === "RUNNING" || selected.status === "PENDING");
@@ -1091,11 +1098,26 @@
       renderRuns();
     });
 
+    $("howItWorksBtn").addEventListener("click", () => {
+      const panel = $("howItWorksPanel");
+      const open = panel.classList.contains("hidden");
+      panel.classList.toggle("hidden", !open);
+      $("howItWorksBtn").setAttribute("aria-expanded", String(open));
+      if (open) {
+        $("connectionBar").classList.add("hidden");
+        $("modeToggleBtn").setAttribute("aria-expanded", "false");
+      }
+    });
+
     $("modeToggleBtn").addEventListener("click", () => {
       const bar = $("connectionBar");
       const open = bar.classList.contains("hidden");
       bar.classList.toggle("hidden", !open);
       $("modeToggleBtn").setAttribute("aria-expanded", String(open));
+      if (open) {
+        $("howItWorksPanel").classList.add("hidden");
+        $("howItWorksBtn").setAttribute("aria-expanded", "false");
+      }
       showError("connectionError", "");
     });
 
