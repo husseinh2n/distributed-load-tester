@@ -30,13 +30,15 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 import redis.asyncio as aioredis
 import structlog
 import uvicorn
-from fastapi import FastAPI
+from fastapi import FastAPI, Response
 from fastapi.middleware.cors import CORSMiddleware
-from prometheus_client import make_asgi_app
+from fastapi.staticfiles import StaticFiles
+from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
 from src.orchestrator.api.middleware import MetricsMiddleware, RequestLoggingMiddleware
 from src.orchestrator.api.rate_limiter import RateLimitMiddleware
@@ -44,6 +46,7 @@ from src.orchestrator.api.routes import router
 from src.orchestrator.config import settings
 from src.orchestrator.metrics import APP_INFO, QUEUE_DEPTH
 from src.orchestrator.models.database import Base, create_db_engine, create_session_factory
+from src.orchestrator.services.aggregator import ResultsAggregator
 from src.orchestrator.services.broker import TaskBroker
 from src.orchestrator.services.store import TestStore
 
@@ -107,12 +110,16 @@ async def lifespan(app: FastAPI):
     broker = TaskBroker(redis_client)
     await broker.ensure_consumer_group()
 
+    aggregator = ResultsAggregator(redis_client, store)
+    await aggregator.ensure_consumer_group()
+
     # 4. Store in app.state for dependency injection
     app.state.engine = engine
     app.state.session_factory = session_factory
     app.state.redis = redis_client
     app.state.store = store
     app.state.broker = broker
+    app.state.aggregator = aggregator
 
     # Set application info metric
     APP_INFO.info({
@@ -134,6 +141,7 @@ async def lifespan(app: FastAPI):
             logger.debug("queue_depth_loop_cancelled")
 
     bg_task = asyncio.create_task(update_queue_depth_loop())
+    aggregator_task = asyncio.create_task(aggregator.run())
 
     logger.info("orchestrator_ready", port=settings.port)
 
@@ -141,6 +149,13 @@ async def lifespan(app: FastAPI):
 
     # ── Shutdown ──────────────────────────────────────────────────────────
     logger.info("shutting_down_orchestrator")
+
+    aggregator.stop()
+    aggregator_task.cancel()
+    try:
+        await aggregator_task
+    except asyncio.CancelledError:
+        pass
 
     bg_task.cancel()
     try:
@@ -201,10 +216,20 @@ def create_app() -> FastAPI:
     app.include_router(router)
 
     # ── Prometheus Metrics Endpoint ───────────────────────────────────────
-    # Mount the prometheus ASGI app at /metrics
-    # This is what Prometheus scrapes to collect our metrics
-    metrics_app = make_asgi_app()
-    app.mount("/metrics", metrics_app)
+    # Direct route avoids Starlette Mount("/") shadowing /metrics without trailing slash.
+    @app.get("/metrics", include_in_schema=False)
+    async def metrics_endpoint() -> Response:
+        return Response(content=generate_latest(), media_type=CONTENT_TYPE_LATEST)
+
+    # ── Web Dashboard (Phase 6) ───────────────────────────────────────────
+    # Mounted last so API, OpenAPI docs, health probes, and /metrics take priority.
+    dashboard_dir = Path(__file__).resolve().parents[2] / "dashboard"
+    if dashboard_dir.is_dir():
+        app.mount(
+            "/",
+            StaticFiles(directory=str(dashboard_dir), html=True),
+            name="dashboard",
+        )
 
     return app
 

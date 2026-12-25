@@ -1,0 +1,315 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LoadForge — Distributed Load Testing Platform</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="./styles.css" />
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js" defer></script>
+  <script src="./app.js" defer></script>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Navigation -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+            <path d="M13 2L4 14h7l-1 8 10-12h-7l1-8z" stroke="currentColor" stroke-width="2" stroke-linejoin="round" fill="currentColor" fill-opacity="0.18" />
+          </svg>
+        </div>
+        <div>
+          <div class="brand-title">LoadForge</div>
+          <div class="brand-subtitle">Distributed Load Testing Control Plane</div>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <button id="modeBadge" class="mode-badge mode-demo" type="button" title="Click to toggle Demo / Live API mode">
+          <span class="dot"></span>
+          <span id="modeBadgeLabel">Demo Mode</span>
+        </button>
+
+        <button id="settingsToggle" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="apiSettingsPopover">
+          API Settings
+        </button>
+
+        <a
+          class="btn btn-ghost"
+          href="https://github.com/husseinh2n/distributed-load-tester"
+          target="_blank"
+          rel="noreferrer"
+        >
+          GitHub ↗
+        </a>
+      </div>
+
+      <!-- Collapsible API Settings Popover -->
+      <div id="apiSettingsPopover" class="popover hidden" role="dialog" aria-label="API connection settings">
+        <div class="popover-title">Backend Connection</div>
+        <label class="field">
+          <span>Orchestrator Base URL</span>
+          <input id="apiBaseUrl" type="url" placeholder="http://localhost:8000 (blank = same origin)" />
+        </label>
+        <label class="field">
+          <span>API Key (optional <code>X-API-Key</code>)</span>
+          <input id="apiKeyInput" type="password" placeholder="lf-dev-key-..." autocomplete="off" />
+        </label>
+        <div class="popover-row">
+          <button id="saveSettingsBtn" class="btn btn-primary btn-sm" type="button">Save & Connect</button>
+          <button id="useDemoBtn" class="btn btn-ghost btn-sm" type="button">Switch to Demo</button>
+        </div>
+        <p id="settingsStatus" class="popover-hint"></p>
+      </div>
+    </header>
+
+    <!-- Mode Explanation Banner -->
+    <div id="demoBanner" class="banner banner-demo">
+      <div class="banner-text">
+        <strong>Interactive Demo Mode</strong> — Running a client-side simulation of the Redis Streams queue, async HTTP worker fleet, and custom Kubernetes autoscaler. Launch any preset below to watch live telemetry, or run <code>docker compose up</code> locally for real distributed load tests.
+      </div>
+      <button id="bannerConnectBtn" class="btn btn-sm btn-ghost" type="button">Connect Live API</button>
+    </div>
+
+    <div id="liveBanner" class="banner banner-live hidden">
+      <div class="banner-text">
+        <strong>Live Cluster Mode</strong> — Connected to LoadForge Orchestrator (<code id="liveEndpointLabel">same origin</code>). Tests dispatch real task batches via Redis Streams to containerized workers.
+      </div>
+      <span id="liveHealthPills" class="health-pills"></span>
+    </div>
+
+    <main class="container">
+      <!-- KPI Summary Strip -->
+      <section class="kpi-grid" aria-label="Key metrics">
+        <div class="kpi-card">
+          <div class="kpi-label">Total Tests</div>
+          <div id="kpiTotalTests" class="kpi-value">0</div>
+          <div class="kpi-meta">Persisted in PostgreSQL</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Active Tests</div>
+          <div id="kpiActiveTests" class="kpi-value accent-blue">0</div>
+          <div class="kpi-meta">Status: RUNNING</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Queue Depth</div>
+          <div id="kpiQueueDepth" class="kpi-value accent-amber">0</div>
+          <div class="kpi-meta">Redis Streams lag + pending</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Worker Pods</div>
+          <div id="kpiWorkers" class="kpi-value accent-purple">2 / 10</div>
+          <div id="kpiWorkersMeta" class="kpi-meta">Autoscaler idle</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Peak Throughput</div>
+          <div id="kpiPeakRps" class="kpi-value accent-cyan">0 <span class="unit">rps</span></div>
+          <div class="kpi-meta">Selected / live test</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Success Rate</div>
+          <div id="kpiSuccessRate" class="kpi-value accent-green">—</div>
+          <div class="kpi-meta">HTTP 2xx / 3xx responses</div>
+        </div>
+      </section>
+
+      <!-- Main Workspace: Create Form + Live Charts -->
+      <section class="workspace-grid">
+        <!-- Create Load Test Panel -->
+        <div class="card create-card">
+          <div class="card-header">
+            <div>
+              <h2>Launch Load Test</h2>
+              <p class="card-sub">Dispatch batched HTTP tasks across worker pods</p>
+            </div>
+          </div>
+
+          <div class="preset-group">
+            <span class="preset-label">Quick Presets</span>
+            <div class="preset-chips">
+              <button type="button" class="chip" data-preset="fast">Fast API Burst</button>
+              <button type="button" class="chip" data-preset="stress">High-Concurrency Stress</button>
+              <button type="button" class="chip" data-preset="flaky">Flaky Endpoint Chaos</button>
+              <button type="button" class="chip" data-preset="local">Local Demo Target</button>
+            </div>
+          </div>
+
+          <form id="createTestForm" class="form-grid">
+            <label class="field span-2">
+              <span>Test Name</span>
+              <input id="testName" type="text" required maxlength="128" placeholder="Homepage stress test" value="Fast API Burst" />
+            </label>
+
+            <label class="field span-2">
+              <span>Target URL</span>
+              <input id="targetUrl" type="url" required placeholder="https://api.example.com/health" value="http://demo-target:8080/fast" />
+            </label>
+
+            <label class="field">
+              <span>Method</span>
+              <select id="httpMethod">
+                <option value="GET">GET</option>
+                <option value="POST">POST</option>
+                <option value="PUT">PUT</option>
+                <option value="PATCH">PATCH</option>
+              </select>
+            </label>
+
+            <label class="field">
+              <span>Timeout (s)</span>
+              <input id="timeoutSeconds" type="number" min="0.5" max="120" step="0.5" value="10" required />
+            </label>
+
+            <label class="field">
+              <span>Total Requests</span>
+              <input id="totalRequests" type="number" min="1" max="1000000" value="5000" required />
+            </label>
+
+            <label class="field">
+              <span>Concurrency</span>
+              <input id="concurrency" type="number" min="1" max="10000" value="120" required />
+            </label>
+
+            <div class="span-2 form-actions">
+              <button id="launchBtn" type="submit" class="btn btn-primary btn-block">
+                Launch Load Test
+              </button>
+            </div>
+          </form>
+
+          <div id="formFeedback" class="form-feedback hidden" role="status"></div>
+        </div>
+
+        <!-- Telemetry Column -->
+        <div class="telemetry-col">
+          <div class="card chart-card">
+            <div class="card-header">
+              <div>
+                <h2 id="telemetryChartTitle">Throughput & Latency Percentiles</h2>
+                <p id="telemetryChartSub" class="card-sub">Live RPS alongside p50 / p95 / p99 response times</p>
+              </div>
+              <span id="streamStatusPill" class="pill pill-idle">Standby</span>
+            </div>
+            <div class="chart-wrap">
+              <canvas id="telemetryChart"></canvas>
+            </div>
+          </div>
+
+          <div class="subcharts-grid">
+            <!-- Worker Fleet & Autoscaler -->
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2>Worker Fleet & Autoscaler</h2>
+                  <p class="card-sub">Target: <code>desired = ceil(queue / 2)</code> clamped [2, 10]</p>
+                </div>
+                <span id="cooldownBadge" class="pill pill-idle">Cooldown: ready</span>
+              </div>
+              <div id="podGrid" class="pod-grid" aria-label="Worker pods"></div>
+              <div class="autoscaler-chart-wrap">
+                <canvas id="autoscalerChart"></canvas>
+              </div>
+              <div id="autoscalerLog" class="event-log" aria-live="polite"></div>
+            </div>
+
+            <!-- Status / Error Distribution -->
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2>Response Distribution</h2>
+                  <p class="card-sub">2xx/3xx successes vs classified errors</p>
+                </div>
+              </div>
+              <div class="doughnut-wrap">
+                <canvas id="distributionChart"></canvas>
+              </div>
+              <div id="distributionLegend" class="dist-legend"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Results Inspector Drawer -->
+      <section id="resultsInspector" class="card inspector-card hidden" aria-label="Selected test results">
+        <div class="card-header">
+          <div>
+            <div class="inspector-title-row">
+              <h2 id="inspectorTitle">Test Results</h2>
+              <span id="inspectorStatusBadge" class="status-badge">COMPLETED</span>
+            </div>
+            <p id="inspectorMeta" class="card-sub mono"></p>
+          </div>
+          <button id="closeInspectorBtn" class="btn btn-ghost btn-sm" type="button">Close</button>
+        </div>
+
+        <div class="inspector-metrics">
+          <div class="metric-tile"><span>Total Sent</span><strong id="resTotalSent">—</strong></div>
+          <div class="metric-tile"><span>Success Rate</span><strong id="resSuccessRate" class="accent-green">—</strong></div>
+          <div class="metric-tile"><span>Throughput</span><strong id="resRps" class="accent-cyan">—</strong></div>
+          <div class="metric-tile"><span>Avg Latency</span><strong id="resAvg">—</strong></div>
+          <div class="metric-tile"><span>p50 Latency</span><strong id="resP50">—</strong></div>
+          <div class="metric-tile"><span>p95 Latency</span><strong id="resP95" class="accent-amber">—</strong></div>
+          <div class="metric-tile"><span>p99 Latency</span><strong id="resP99" class="accent-red">—</strong></div>
+          <div class="metric-tile"><span>Data Received</span><strong id="resBytes">—</strong></div>
+        </div>
+
+        <div id="inspectorErrors" class="inspector-errors"></div>
+      </section>
+
+      <!-- Test Runs Table -->
+      <section class="card table-card">
+        <div class="card-header table-header">
+          <div>
+            <h2>Test Runs</h2>
+            <p class="card-sub">Click a test to inspect aggregated percentiles and error breakdowns</p>
+          </div>
+          <div class="filter-bar" role="tablist" aria-label="Filter tests by status">
+            <button type="button" class="filter-btn active" data-filter="ALL">All</button>
+            <button type="button" class="filter-btn" data-filter="RUNNING">Running</button>
+            <button type="button" class="filter-btn" data-filter="COMPLETED">Completed</button>
+            <button type="button" class="filter-btn" data-filter="CANCELLED">Cancelled</button>
+            <button type="button" class="filter-btn" data-filter="FAILED">Failed</button>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th>Target</th>
+                <th>Method</th>
+                <th>Load</th>
+                <th>Status</th>
+                <th>Created</th>
+                <th class="align-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="testsTableBody"></tbody>
+          </table>
+        </div>
+        <div id="emptyTestsState" class="empty-state hidden">
+          No tests match this filter yet. Launch one above to start generating load.
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <span>LoadForge • FastAPI • Redis Streams • PostgreSQL • Prometheus • Grafana • Kubernetes</span>
+      <span>
+        <a href="https://github.com/husseinh2n/distributed-load-tester/blob/master/docs/ARCHITECTURE.md" target="_blank" rel="noreferrer">Architecture</a>
+        ·
+        <a href="https://github.com/husseinh2n/distributed-load-tester/blob/master/docs/TRADE_OFFS.md" target="_blank" rel="noreferrer">Trade-offs</a>
+        ·
+        <a href="https://github.com/husseinh2n/distributed-load-tester/blob/master/docs/SECURITY.md" target="_blank" rel="noreferrer">Security</a>
+      </span>
+    </footer>
+  </div>
+</body>
+</html>

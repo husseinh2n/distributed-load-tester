@@ -281,6 +281,11 @@ class TaskConsumer:
         The orchestrator (or a dedicated aggregator) reads from this
         stream to compile final test results.
         """
+        avg_ms = (
+            (sum(result.latencies) / len(result.latencies)) * 1000
+            if result.latencies
+            else 0.0
+        )
         result_data = {
             "test_id": result.test_id,
             "batch_index": str(batch_index),
@@ -290,6 +295,7 @@ class TaskConsumer:
             "failed": str(result.failed),
             "total_bytes": str(result.total_bytes),
             "rps": str(round(result.requests_per_second, 2)),
+            "avg_ms": str(round(avg_ms, 2)),
             "p50_ms": str(round(result.percentile(50) * 1000, 2)),
             "p95_ms": str(round(result.percentile(95) * 1000, 2)),
             "p99_ms": str(round(result.percentile(99) * 1000, 2)),

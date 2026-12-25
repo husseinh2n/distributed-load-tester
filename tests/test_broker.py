@@ -131,9 +131,52 @@ async def test_publish_tasks_batching():
 
 
 @pytest.mark.asyncio
-async def test_get_queue_depth():
-    """Verify that xlen is queried and returned correctly."""
+async def test_publish_tasks_clamps_total_batches_when_requests_lt_batch_count():
+    """Verify total_batches matches actual published messages when total_requests < batch_count."""
     mock_redis = MagicMock(spec=redis.Redis)
+    mock_redis.xadd = AsyncMock(side_effect=["1-0", "2-0"])
+
+    broker = TaskBroker(mock_redis)
+    msg_ids = await broker.publish_tasks(
+        test_id="small-test",
+        target_url="https://example.com",
+        method="GET",
+        total_requests=2,
+        concurrency=10,
+        batch_count=5,
+    )
+
+    assert len(msg_ids) == 2
+    for call_args in mock_redis.xadd.call_args_list:
+        assert call_args[0][1]["total_batches"] == "2"
+        assert call_args[0][1]["batch_size"] == "1"
+
+
+@pytest.mark.asyncio
+async def test_get_queue_depth_from_consumer_group():
+    """Verify queue depth uses consumer group lag + pending."""
+    mock_redis = MagicMock(spec=redis.Redis)
+    mock_redis.xinfo_groups = AsyncMock(
+        return_value=[
+            {"name": "other-group", "lag": 99, "pending": 5},
+            {"name": CONSUMER_GROUP, "lag": 7, "pending": 3},
+        ]
+    )
+    mock_redis.xlen = AsyncMock(return_value=500)
+
+    broker = TaskBroker(mock_redis)
+    depth = await broker.get_queue_depth()
+
+    assert depth == 10
+    mock_redis.xinfo_groups.assert_called_once_with(TASK_STREAM)
+    mock_redis.xlen.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_get_queue_depth_fallback_to_xlen():
+    """Verify xlen fallback is used when xinfo_groups fails or group is absent."""
+    mock_redis = MagicMock(spec=redis.Redis)
+    mock_redis.xinfo_groups = AsyncMock(side_effect=redis.ResponseError("no such key"))
     mock_redis.xlen = AsyncMock(return_value=12)
 
     broker = TaskBroker(mock_redis)
@@ -147,6 +190,7 @@ async def test_get_queue_depth():
 async def test_get_queue_depth_error_handling():
     """Verify that get_queue_depth returns 0 on Redis error instead of crashing."""
     mock_redis = MagicMock(spec=redis.Redis)
+    mock_redis.xinfo_groups = AsyncMock(side_effect=redis.ResponseError("Generic error"))
     mock_redis.xlen = AsyncMock(side_effect=redis.ResponseError("Generic error"))
 
     broker = TaskBroker(mock_redis)

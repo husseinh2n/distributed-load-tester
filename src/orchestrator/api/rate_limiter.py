@@ -37,9 +37,9 @@ from __future__ import annotations
 import time
 
 import structlog
-from fastapi import HTTPException, Request
+from fastapi import Request
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
-from starlette.responses import Response
+from starlette.responses import JSONResponse, Response
 
 from src.orchestrator.config import settings
 from src.orchestrator.metrics import RATE_LIMIT_HITS_TOTAL
@@ -106,9 +106,11 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
                 path=request.url.path,
             )
             RATE_LIMIT_HITS_TOTAL.labels(client_ip=client_ip).inc()
-            raise HTTPException(
+            return JSONResponse(
                 status_code=429,
-                detail=f"Rate limit exceeded. Try again in {reset_at} seconds.",
+                content={
+                    "detail": f"Rate limit exceeded. Try again in {reset_at} seconds."
+                },
                 headers={
                     "X-RateLimit-Limit": str(settings.rate_limit_requests_per_minute),
                     "X-RateLimit-Remaining": "0",

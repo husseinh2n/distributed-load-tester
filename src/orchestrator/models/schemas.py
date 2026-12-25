@@ -232,3 +232,15 @@ class ReadinessResponse(BaseModel):
     checks: dict[str, bool] = Field(
         description="Health of each dependency: database, redis, etc."
     )
+
+
+class OverviewStatsResponse(BaseModel):
+    """Aggregate dashboard KPIs for the orchestrator."""
+
+    total_tests: int = 0
+    pending_tests: int = 0
+    running_tests: int = 0
+    completed_tests: int = 0
+    failed_tests: int = 0
+    cancelled_tests: int = 0
+    queue_depth: int = 0

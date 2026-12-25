@@ -24,7 +24,7 @@ from datetime import datetime, timezone
 from typing import Optional
 
 import structlog
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from src.orchestrator.models.database import TestConfig, TestResult
@@ -137,13 +137,42 @@ class TestStore:
                 return updated
 
     async def save_result(self, result: TestResult) -> TestResult:
-        """Persist aggregated test results."""
+        """Persist aggregated test results idempotently.
+
+        If a result row already exists for `result.test_id`, return it instead
+        of raising an integrity error on the unique constraint.
+        """
+        existing = await self.get_result(result.test_id)
+        if existing is not None:
+            return existing
+
         async with self._session_factory() as session:
             async with session.begin():
                 session.add(result)
                 await session.flush()
                 await session.refresh(result)
                 return result
+
+    async def get_stats(self) -> dict[str, int]:
+        """Return counts of tests grouped by lifecycle status."""
+        counts = {
+            "total": 0,
+            "pending": 0,
+            "running": 0,
+            "completed": 0,
+            "failed": 0,
+            "cancelled": 0,
+        }
+        async with self._session_factory() as session:
+            result = await session.execute(
+                select(TestConfig.status, func.count()).group_by(TestConfig.status)
+            )
+            for status_value, count in result.all():
+                key = str(status_value).lower()
+                if key in counts:
+                    counts[key] = int(count)
+                counts["total"] += int(count)
+        return counts
 
     async def get_result(self, test_id: uuid.UUID) -> Optional[TestResult]:
         """Fetch results for a specific test."""

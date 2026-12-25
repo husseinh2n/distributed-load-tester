@@ -32,7 +32,8 @@ build: ## Build all Docker images
 	docker build -f docker/Dockerfile.orchestrator -t $(REGISTRY)/orchestrator:$(VERSION) .
 	docker build -f docker/Dockerfile.worker -t $(REGISTRY)/worker:$(VERSION) .
 	docker build -f docker/Dockerfile.autoscaler -t $(REGISTRY)/autoscaler:$(VERSION) .
-	@echo "Built orchestrator, worker, and autoscaler images ($(VERSION))"
+	docker build -f docker/Dockerfile.demo-target -t $(REGISTRY)/demo-target:$(VERSION) .
+	@echo "Built orchestrator, worker, autoscaler, and demo-target images ($(VERSION))"
 
 docker-up: ## Start full stack with Docker Compose
 	docker compose up --build -d
@@ -79,6 +80,7 @@ lint: ## Run linters
 	python -m py_compile src/orchestrator/models/database.py
 	python -m py_compile src/orchestrator/services/store.py
 	python -m py_compile src/orchestrator/services/broker.py
+	python -m py_compile src/orchestrator/services/aggregator.py
 	python -m py_compile src/orchestrator/api/routes.py
 	python -m py_compile src/orchestrator/api/middleware.py
 	python -m py_compile src/worker/main.py
@@ -88,6 +90,7 @@ lint: ## Run linters
 	python -m py_compile src/worker/metrics.py
 	python -m py_compile src/autoscaler/main.py
 	python -m py_compile src/autoscaler/config.py
+	python -m py_compile src/demo_target/main.py
 	python -m py_compile src/orchestrator/api/auth.py
 	python -m py_compile src/orchestrator/api/rate_limiter.py
 	@echo "All files compile successfully"

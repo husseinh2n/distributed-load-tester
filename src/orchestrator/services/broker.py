@@ -116,12 +116,16 @@ class TaskBroker:
 
         Returns a list of message IDs for tracking.
         """
-        # Calculate batch sizes — distribute requests evenly
-        base_batch_size = total_requests // batch_count
-        remainder = total_requests % batch_count
+        if total_requests <= 0 or batch_count <= 0:
+            return []
+
+        # Calculate actual batch count so total_batches always matches published messages
+        actual_batches = min(total_requests, batch_count)
+        base_batch_size = total_requests // actual_batches
+        remainder = total_requests % actual_batches
 
         message_ids = []
-        for i in range(batch_count):
+        for i in range(actual_batches):
             # Spread remainder across first N batches (avoids one batch getting all extra)
             batch_size = base_batch_size + (1 if i < remainder else 0)
             if batch_size == 0:
@@ -137,7 +141,7 @@ class TaskBroker:
                 "body": body or "",
                 "timeout": str(timeout),
                 "batch_index": str(i),
-                "total_batches": str(batch_count),
+                "total_batches": str(actual_batches),
             }
 
             msg_id = await self._redis.xadd(TASK_STREAM, message)
@@ -152,13 +156,25 @@ class TaskBroker:
         return message_ids
 
     async def get_queue_depth(self) -> int:
-        """Get the number of pending (unprocessed) messages in the stream.
+        """Get the number of unprocessed + pending messages for the worker group.
 
-        This is the key metric the autoscaler uses to decide whether
-        to scale up or down.
+        Uses XINFO GROUPS (lag + pending) so already-ACKed historical entries in
+        the stream do not inflate queue depth and confuse the autoscaler.
+        Falls back to XLEN if group info is unavailable.
         """
         try:
+            groups = await self._redis.xinfo_groups(TASK_STREAM)
+            for group in groups:
+                if group.get("name") == CONSUMER_GROUP:
+                    # Redis 7+ returns `lag` (can be None if entries were trimmed)
+                    lag = int(group.get("lag") or 0)
+                    pending = int(group.get("pending") or 0)
+                    return lag + pending
+        except (redis.ResponseError, AttributeError):
+            pass
+
+        try:
             length = await self._redis.xlen(TASK_STREAM)
-            return length
+            return int(length)
         except redis.ResponseError:
             return 0

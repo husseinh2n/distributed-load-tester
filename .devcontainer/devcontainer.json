@@ -1,0 +1,36 @@
+{
+  "name": "LoadForge (Distributed Load Tester)",
+  "image": "mcr.microsoft.com/devcontainers/python:3.12",
+  "features": {
+    "ghcr.io/devcontainers/features/docker-in-docker:2": {}
+  },
+  "forwardPorts": [8000, 3000, 9090, 8080],
+  "portsAttributes": {
+    "8000": {
+      "label": "LoadForge Dashboard & API",
+      "onAutoForward": "openPreview"
+    },
+    "3000": {
+      "label": "Grafana",
+      "onAutoForward": "notify"
+    },
+    "9090": {
+      "label": "Prometheus",
+      "onAutoForward": "silent"
+    },
+    "8080": {
+      "label": "Demo Target",
+      "onAutoForward": "silent"
+    }
+  },
+  "postCreateCommand": "pip install -r requirements/orchestrator.txt -r requirements/worker.txt -r requirements/autoscaler.txt pytest pytest-asyncio httpx pyyaml",
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "ms-python.python",
+        "ms-azuretools.vscode-docker",
+        "redhat.vscode-yaml"
+      ]
+    }
+  }
+}

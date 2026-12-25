@@ -35,6 +35,7 @@ from src.orchestrator.config import settings
 from src.orchestrator.metrics import TESTS_CREATED_TOTAL, TESTS_ACTIVE, TASKS_PUBLISHED_TOTAL
 from src.orchestrator.models.schemas import (
     HealthResponse,
+    OverviewStatsResponse,
     ReadinessResponse,
     TestConfigCreate,
     TestConfigResponse,
@@ -134,6 +135,34 @@ async def readiness_check(request: Request):
     return ReadinessResponse(
         status="ok" if all_healthy else "degraded",
         checks=checks,
+    )
+
+
+# ─── Overview Stats Endpoint ─────────────────────────────────────────────────
+
+
+@router.get(
+    "/api/v1/stats",
+    response_model=OverviewStatsResponse,
+    tags=["stats"],
+    summary="Get dashboard overview statistics",
+)
+async def get_stats(
+    store: TestStore = Depends(get_store),
+    broker: TaskBroker = Depends(get_broker),
+    api_key: str = Depends(require_api_key),
+):
+    """Return aggregate test lifecycle counts and current Redis queue depth."""
+    counts = await store.get_stats()
+    queue_depth = await broker.get_queue_depth()
+    return OverviewStatsResponse(
+        total_tests=counts["total"],
+        pending_tests=counts["pending"],
+        running_tests=counts["running"],
+        completed_tests=counts["completed"],
+        failed_tests=counts["failed"],
+        cancelled_tests=counts["cancelled"],
+        queue_depth=queue_depth,
     )
 
 

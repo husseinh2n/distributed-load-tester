@@ -39,7 +39,9 @@ services:
       timeout: 5s
       retries: 5
 
-  # -- Orchestrator API ──────────────────────────────────────────────────────
+  # -- Orchestrator API & Web Dashboard ──────────────────────────────────────
+  # Dashboard UI: http://localhost:8000/
+  # Swagger docs: http://localhost:8000/docs
   orchestrator:
     build:
       context: .
@@ -99,6 +101,20 @@ services:
       - "3000:3000"
     depends_on:
       - prometheus
+
+  # ── Built-in Safe Local Target ────────────────────────────────────────────
+  # Use http://demo-target:8080/fast, /slow?ms=150, or /flaky?error_rate=0.15
+  demo-target:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.demo-target
+    ports:
+      - "8080:8080"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/healthz')"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
 
 volumes:
   postgres_data:
